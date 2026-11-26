@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  INFLUENCER
+  BRAND
+  ADMIN
+  UNSET
+}
+
+enum DeliverableType {
+  STORY
+  REEL
+  BRAND_AMBASSADOR
+}
+
+enum CampaignStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum DealStatus {
+  NEGOTIATION
+  FUNDED_HELD
+  DRAFT_SUBMITTED
+  LIVE_SUBMITTED
+  RELEASED
+  DISPUTED
+  REFUNDED
+}
+
+enum MilestoneStatus {
+  PAID_RELEASED
+  HELD_SAFE
+  LOCKED_UPCOMING
+}
+
+enum DisputeStatus {
+  UNDER_REVIEW
+  RESOLVED_RELEASED
+  RESOLVED_REFUNDED
+}
+
+model User {
+  id                  String   @id @default(cuid())
+  email               String   @unique
+  role                UserRole @default(UNSET)
+  name                String
+  city                String
+  avatarUrl           String?
+  isVerified          Boolean  @default(false)
+  privacyGuardEnabled Boolean  @default(true)
+  availableBalance    Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  influencerProfile InfluencerProfile?
+  campaigns         Campaign[]         @relation("BrandCampaigns")
+  brandDeals        Deal[]             @relation("BrandDeals")
+  influencerDeals   Deal[]             @relation("InfluencerDeals")
+  messages          Message[]
+  disputesRaised    Dispute[]          @relation("DisputeRaisedBy")
+}
+
+model InfluencerProfile {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  niche                 String
+  languages             String[]
+  followersCount        Int
+  avgReach              Int
+  rating                Float    @default(5.0)
+  completedDealsCount   Int      @default(0)
+  storyRate             Int
+  reelRate              Int
+  ambassadorMonthlyRate Int
+  referenceVideos       Json
+  instagramHandle       String?
+  youtubeHandle         String?
+  upiId                 String?
+  bankAccountMasked     String?
+  panTdsDetails         String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Campaign {
+  id                String          @id @default(cuid())
+  brandId           String
+  brand             User            @relation("BrandCampaigns", fields: [brandId], references: [id], onDelete: Cascade)
+  title             String
+  niche             String
+  description       String
+  deliverableType   DeliverableType
+  deadline          DateTime
+  targetAudience    String
+  maxBudget         Int
+  referenceMediaUrl String?
+  status            CampaignStatus  @default(OPEN)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  deals Deal[]
+}
+
+model Deal {
+  id                 String     @id @default(cuid())
+  campaignId         String
+  campaign           Campaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  brandId            String
+  brand              User       @relation("BrandDeals", fields: [brandId], references: [id], onDelete: Cascade)
+  influencerId       String
+  influencer         User       @relation("InfluencerDeals", fields: [influencerId], references: [id], onDelete: Cascade)
+  deliverableSummary String
+  baseAmount         Int
+  protectionFee      Int
+  totalEscrowAmount  Int
+  status             DealStatus @default(NEGOTIATION)
+  submittedPostUrl   String?
+  autoReleaseAt      DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  milestones AmbassadorMilestone[]
+  messages   Message[]
+  disputes   Dispute[]
+}
+
+model AmbassadorMilestone {
+  id             String          @id @default(cuid())
+  dealId         String
+  deal           Deal            @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  monthLabel     String
+  amount         Int
+  status         MilestoneStatus @default(LOCKED_UPCOMING)
+  checklistItems Json
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model Message {
+  id            String   @id @default(cuid())
+  dealId        String
+  deal          Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  senderId      String
+  sender        User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  content       String
+  isBlocked     Boolean  @default(false)
+  blockReason   String?
+  attachmentUrl String?
+  createdAt     DateTime @default(now())
+}
+
+model Dispute {
+  id                String        @id @default(cuid())
+  dealId            String
+  deal              Deal          @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  raisedById        String
+  raisedBy          User          @relation("DisputeRaisedBy", fields: [raisedById], references: [id], onDelete: Cascade)
+  reason            String
+  status            DisputeStatus @default(UNDER_REVIEW)
+  evidenceArtifacts Json
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+}
+
