@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:db": "prisma dev -n kaika",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

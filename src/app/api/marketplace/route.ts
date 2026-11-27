@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 
 export async function GET() {
   try {
-    const [users, campaigns, deals, disputes] = await Promise.all([
+    const [users, campaigns, deals, disputes, directThreads] = await Promise.all([
       prisma.user.findMany({
         include: { influencerProfile: true },
         orderBy: { createdAt: "asc" },
@@ -53,9 +53,22 @@ export async function GET() {
         },
         orderBy: { createdAt: "desc" },
       }),
+      prisma.directThread.findMany({
+        include: {
+          brand: { select: { id: true, name: true, city: true, isVerified: true } },
+          influencer: { select: { id: true, name: true, city: true, isVerified: true } },
+          messages: {
+            include: {
+              sender: { select: { id: true, name: true, role: true } },
+            },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+        orderBy: { updatedAt: "desc" },
+      }),
     ]);
 
-    return NextResponse.json({ users, campaigns, deals, disputes });
+    return NextResponse.json({ users, campaigns, deals, disputes, directThreads });
   } catch (error) {
     console.error("GET /api/marketplace error:", error);
     return NextResponse.json(

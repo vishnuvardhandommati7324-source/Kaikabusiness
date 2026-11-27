@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   AtSign,
   ArrowUpRight,
@@ -12,6 +13,7 @@ import {
   MessageSquare,
   PlayCircle,
   Plus,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -132,17 +134,52 @@ export interface MarketplaceDeal {
   }>;
 }
 
+export interface MarketplaceDirectThread {
+  id: string;
+  brandId: string;
+  influencerId: string;
+  status: "PENDING" | "ACCEPTED" | "DECLINED";
+  introMessage: string;
+  createdAt: string;
+  updatedAt: string;
+  brand: { id: string; name: string; city: string; isVerified: boolean };
+  influencer: { id: string; name: string; city: string; isVerified: boolean };
+  messages: Array<{
+    id: string;
+    threadId: string;
+    senderId: string;
+    content: string;
+    isBlocked: boolean;
+    blockReason: string | null;
+    createdAt: string;
+    sender: { id: string; name: string; role: string };
+  }>;
+}
+
 export interface MarketplaceData {
   users: MarketplaceUser[];
   campaigns: MarketplaceCampaign[];
   deals: MarketplaceDeal[];
+  directThreads: MarketplaceDirectThread[];
 }
 
 const HELD_STATUSES = new Set(["FUNDED_HELD", "DRAFT_SUBMITTED", "LIVE_SUBMITTED", "DISPUTED"]);
 
-export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }) {
+export function KaikaDashboard({
+  initialData,
+  initialMode = "BRAND",
+  lockMode = false,
+  signedInUserId,
+  signedInUserName,
+}: {
+  initialData: MarketplaceData;
+  initialMode?: AppMode;
+  lockMode?: boolean;
+  signedInUserId?: string;
+  signedInUserName?: string;
+}) {
   const [data, setData] = useState<MarketplaceData>(initialData);
-  const [mode, setMode] = useState<AppMode>("BRAND");
+  const [mode, setMode] = useState<AppMode>(initialMode);
 
   const brands = useMemo(() => data.users.filter((u) => u.role === "BRAND"), [data.users]);
   const creators = useMemo(() => data.users.filter((u) => u.role === "INFLUENCER"), [data.users]);
@@ -150,10 +187,31 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
 
   const [selectedBrandId, setSelectedBrandId] = useState<string>(brands[0]?.id ?? "");
   const [selectedCreatorId, setSelectedCreatorId] = useState<string>(creators[0]?.id ?? "");
+  const [activeNav, setActiveNav] = useState<"discover" | "campaigns" | "messages" | "wallet">("discover");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [nicheFilter, setNicheFilter] = useState<string>("ALL");
+  const [locationFilter, setLocationFilter] = useState<string>("ALL");
+  const [languageFilter, setLanguageFilter] = useState<string>("ALL");
+  const [followersFilter, setFollowersFilter] = useState<string>("ALL");
+  const [budgetFilter, setBudgetFilter] = useState<string>("ALL");
+  const [previewVideo, setPreviewVideo] = useState<{
+    creatorName: string;
+    title: string;
+    thumbnail: string;
+    url: string;
+  } | null>(null);
+  const [profileCreator, setProfileCreator] = useState<MarketplaceUser | null>(null);
 
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
   const [walletOpen, setWalletOpen] = useState(false);
   const [proposeCreator, setProposeCreator] = useState<MarketplaceUser | null>(null);
+  const [chatTarget, setChatTarget] = useState<{
+    brandId: string;
+    influencerId: string;
+    peerName: string;
+  } | null>(null);
+  const [directMessageInput, setDirectMessageInput] = useState("");
+  const [directMessageError, setDirectMessageError] = useState<string | null>(null);
 
   const [chatInput, setChatInput] = useState("");
   const [liveUrlInput, setLiveUrlInput] = useState("");
@@ -167,10 +225,14 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
   const [busy, setBusy] = useState(false);
 
   const activeActor = useMemo(() => {
+    if (lockMode && signedInUserId) {
+      const signedUser = data.users.find((u) => u.id === signedInUserId);
+      if (signedUser) return signedUser;
+    }
     if (mode === "BRAND") return brands.find((b) => b.id === selectedBrandId) ?? brands[0];
     if (mode === "CREATOR") return creators.find((c) => c.id === selectedCreatorId) ?? creators[0];
     return admin ?? data.users[0];
-  }, [mode, brands, creators, admin, selectedBrandId, selectedCreatorId, data.users]);
+  }, [lockMode, signedInUserId, mode, brands, creators, admin, selectedBrandId, selectedCreatorId, data.users]);
 
   const wallet: WalletSummary = useMemo(() => {
     if (!activeActor) return { availableBalance: 0, heldBalance: 0 };
@@ -223,11 +285,144 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
     [data.deals]
   );
 
+  const uniqueCities = useMemo(() => {
+    const defaults = ["Hyderabad", "Mumbai", "Bengaluru", "Delhi"];
+    const fromDb = creators.map((c) => c.city).filter(Boolean);
+    return Array.from(new Set([...defaults, ...fromDb]));
+  }, [creators]);
+
+  const uniqueLanguages = useMemo(() => {
+    const defaults = ["English", "Hindi", "Telugu", "Tamil", "Malayalam", "Kannada"];
+    const fromDb = creators.flatMap((c) => c.influencerProfile?.languages ?? []);
+    return Array.from(new Set([...defaults, ...fromDb]));
+  }, [creators]);
+
+  const filteredCreators = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return creators
+      .filter((c) => {
+        const prof = c.influencerProfile;
+        if (!prof) return false;
+
+        if (q) {
+          const haystack = `${c.name} ${prof.niche} ${c.city} ${prof.instagramHandle ?? ""} ${prof.languages.join(" ")}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+
+        if (nicheFilter !== "ALL") {
+          const nicheLower = prof.niche.toLowerCase();
+          if (nicheFilter === "Fashion & Lifestyle" && !nicheLower.includes("fashion") && !nicheLower.includes("lifestyle")) return false;
+          if (nicheFilter === "Tech & Gadgets" && !nicheLower.includes("tech") && !nicheLower.includes("gadget")) return false;
+          if (nicheFilter === "Food" && !nicheLower.includes("food") && !nicheLower.includes("coffee")) return false;
+          if (nicheFilter === "Fitness" && !nicheLower.includes("fitness") && !nicheLower.includes("nutrition")) return false;
+        }
+
+        if (locationFilter !== "ALL" && c.city.toLowerCase() !== locationFilter.toLowerCase()) {
+          return false;
+        }
+
+        if (
+          languageFilter !== "ALL" &&
+          !prof.languages.some((l) => l.toLowerCase() === languageFilter.toLowerCase())
+        ) {
+          return false;
+        }
+
+        if (followersFilter === "10K-100K" && (prof.followersCount < 10000 || prof.followersCount > 100000)) return false;
+        if (followersFilter === "100K-300K" && (prof.followersCount < 100000 || prof.followersCount > 300000)) return false;
+        if (followersFilter === "300K+" && prof.followersCount < 300000) return false;
+
+        const startingRate = Math.min(prof.storyRate, prof.reelRate);
+        if (budgetFilter === "UNDER_10K" && startingRate >= 10000) return false;
+        if (budgetFilter === "10K_25K" && (startingRate < 10000 || startingRate > 25000)) return false;
+        if (budgetFilter === "25K+" && startingRate <= 25000) return false;
+
+        return true;
+      })
+      .sort((a, b) => (b.influencerProfile?.rating ?? 0) - (a.influencerProfile?.rating ?? 0));
+  }, [
+    creators,
+    searchQuery,
+    nicheFilter,
+    locationFilter,
+    languageFilter,
+    followersFilter,
+    budgetFilter,
+  ]);
+
   async function refreshMarketplace() {
     const res = await fetch("/api/marketplace", { cache: "no-store" });
     if (res.ok) {
       const next = await res.json();
-      setData({ users: next.users, campaigns: next.campaigns, deals: next.deals });
+      setData({
+        users: next.users,
+        campaigns: next.campaigns,
+        deals: next.deals,
+        directThreads: next.directThreads ?? [],
+      });
+    }
+  }
+
+  const activeDirectThread = useMemo(() => {
+    if (!chatTarget) return null;
+    return (
+      (data.directThreads ?? []).find(
+        (t) =>
+          t.brandId === chatTarget.brandId &&
+          t.influencerId === chatTarget.influencerId
+      ) ?? null
+    );
+  }, [chatTarget, data.directThreads]);
+
+  const creatorThreads = useMemo(() => {
+    if (!activeActor || mode !== "CREATOR") return [];
+    return (data.directThreads ?? []).filter((t) => t.influencerId === activeActor.id);
+  }, [data.directThreads, activeActor, mode]);
+
+  async function handleSendDirectMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!chatTarget || !activeActor || !directMessageInput.trim()) return;
+    setBusy(true);
+    setDirectMessageError(null);
+    try {
+      const res = await fetch("/api/direct-messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          brandId: chatTarget.brandId,
+          influencerId: chatTarget.influencerId,
+          senderId: activeActor.id,
+          content: directMessageInput,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setDirectMessageError(json.error || "Could not send message.");
+        return;
+      }
+      setDirectMessageInput("");
+      await refreshMarketplace();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRespondMessageRequest(
+    threadId: string,
+    status: "ACCEPTED" | "DECLINED"
+  ) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/direct-messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId, status }),
+      });
+      if (res.ok) {
+        await refreshMarketplace();
+      }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -319,8 +514,20 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
     <div className="min-h-screen bg-[#F6F7F9] text-[#0F1E36]">
       <TopNavbar
         mode={mode}
-        onModeChange={setMode}
-        activeActorName={activeActor?.name ?? "Kaika User"}
+        onModeChange={lockMode ? () => { } : setMode}
+        lockMode={lockMode}
+        activeNav={activeNav}
+        onNavChange={(nav) => {
+          setActiveNav(nav);
+          if (nav === "campaigns") {
+            document.getElementById("active-campaigns")?.scrollIntoView({ behavior: "smooth" });
+          } else if (nav === "messages") {
+            document.getElementById("deals-section")?.scrollIntoView({ behavior: "smooth" });
+          } else if (nav === "discover") {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        }}
+        activeActorName={signedInUserName ?? activeActor?.name ?? "Kaika User"}
         activeActorSubtitle={
           mode === "BRAND"
             ? `Brand • ${activeActor?.city ?? "India"}`
@@ -356,54 +563,67 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
               </p>
             </div>
 
-            {/* Persona Switcher within active mode */}
+            {/* Persona / Role Status */}
             <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-white/5 p-3">
-              {mode === "BRAND" && (
-                <>
-                  <span className="text-xs font-medium text-slate-300 mr-1">Active Brand:</span>
-                  {brands.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setSelectedBrandId(b.id)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                        b.id === activeActor?.id
-                          ? "bg-[#16A34A] text-white"
-                          : "bg-white/10 text-slate-200 hover:bg-white/20"
-                      }`}
-                    >
-                      {b.name}
-                    </button>
-                  ))}
-                </>
-              )}
-              {mode === "CREATOR" && (
-                <>
-                  <span className="text-xs font-medium text-slate-300 mr-1">Active Creator:</span>
-                  {creators.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setSelectedCreatorId(c.id)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                        c.id === activeActor?.id
-                          ? "bg-[#16A34A] text-white"
-                          : "bg-white/10 text-slate-200 hover:bg-white/20"
-                      }`}
-                    >
-                      {c.name}
-                    </button>
-                  ))}
-                </>
-              )}
-              {mode === "ADMIN" && (
+              {lockMode ? (
                 <div className="flex items-center gap-2 px-2 text-xs text-slate-200">
-                  <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+                  <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
                   <span>
-                    {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length} Open Disputes •{" "}
-                    {blockedMessages.length} Privacy Guard Blocks
+                    {mode === "BRAND"
+                      ? `Brand Portal • ${signedInUserName ?? activeActor?.name}`
+                      : mode === "CREATOR"
+                        ? `Creator Studio • ${signedInUserName ?? activeActor?.name}`
+                        : `Admin Desk • ${signedInUserName ?? activeActor?.name}`}
                   </span>
                 </div>
+              ) : (
+                <>
+                  {mode === "BRAND" && (
+                    <>
+                      <span className="text-xs font-medium text-slate-300 mr-1">Active Brand:</span>
+                      {brands.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => setSelectedBrandId(b.id)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${b.id === activeActor?.id
+                            ? "bg-[#16A34A] text-white"
+                            : "bg-white/10 text-slate-200 hover:bg-white/20"
+                            }`}
+                        >
+                          {b.name}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {mode === "CREATOR" && (
+                    <>
+                      <span className="text-xs font-medium text-slate-300 mr-1">Active Creator:</span>
+                      {creators.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setSelectedCreatorId(c.id)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${c.id === activeActor?.id
+                            ? "bg-[#16A34A] text-white"
+                            : "bg-white/10 text-slate-200 hover:bg-white/20"
+                            }`}
+                        >
+                          {c.name}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {mode === "ADMIN" && (
+                    <div className="flex items-center gap-2 px-2 text-xs text-slate-200">
+                      <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+                      <span>
+                        {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length} Open Disputes •{" "}
+                        {blockedMessages.length} Privacy Guard Blocks
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -415,134 +635,329 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
         {mode === "BRAND" && (
           <>
             <section>
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold tracking-tight">Verified Creator Marketplace</h2>
-                  <p className="text-xs text-slate-500">
-                    Pre-vetted Indian creators with transparent Story, Reel, and Monthly Ambassador rates.
-                  </p>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    href="/campaigns/add"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>+ Post a Campaign</span>
+                  </Link>
+                  <div>
+                    <h2 className="text-lg font-bold tracking-tight">Verified Creator Directory</h2>
+                    <p className="text-xs text-slate-500">
+                      Filter vetted Indian creators by category, city, language, reach, and starting rate.
+                    </p>
+                  </div>
                 </div>
-                <span className="text-xs font-semibold text-slate-500">
-                  {creators.length} Verified Creators
+                <span className="rounded-full bg-[#16A34A]/10 border border-[#16A34A]/25 px-3 py-1 text-xs font-semibold text-[#16A34A]">
+                  {filteredCreators.length} Creators Found
                 </span>
               </div>
 
-              <div className="grid gap-5 md:grid-cols-3">
-                {creators.map((creator) => {
-                  const prof = creator.influencerProfile;
-                  if (!prof) return null;
-                  return (
-                    <div
-                      key={creator.id}
-                      className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:shadow-md"
+              {/* Multi-Parameter Search & Filter Bar */}
+              <div className="mb-6 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-2 lg:grid-cols-6">
+                <div className="lg:col-span-2">
+                  <label
+                    htmlFor="creator-search"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                  >
+                    Search
+                  </label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="creator-search"
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search creator, niche, handle..."
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] py-2 pl-8 pr-3 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="niche-filter"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                  >
+                    Category
+                  </label>
+                  <select
+                    id="niche-filter"
+                    value={nicheFilter}
+                    onChange={(e) => setNicheFilter(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                  >
+                    <option value="ALL">All Categories</option>
+                    <option value="Fashion & Lifestyle">Fashion &amp; Lifestyle</option>
+                    <option value="Tech & Gadgets">Tech &amp; Gadgets</option>
+                    <option value="Food">Food</option>
+                    <option value="Fitness">Fitness</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="location-filter"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                  >
+                    City
+                  </label>
+                  <select
+                    id="location-filter"
+                    value={locationFilter}
+                    onChange={(e) => setLocationFilter(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                  >
+                    <option value="ALL">All Cities</option>
+                    {uniqueCities.map((city) => (
+                      <option key={city} value={city}>
+                        {city}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="language-filter"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                  >
+                    Language
+                  </label>
+                  <select
+                    id="language-filter"
+                    value={languageFilter}
+                    onChange={(e) => setLanguageFilter(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                  >
+                    <option value="ALL">All Languages</option>
+                    {uniqueLanguages.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {lang}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor="followers-filter"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
                     >
-                      <div>
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={creator.avatarUrl ?? ""}
-                              alt={creator.name}
-                              className="h-12 w-12 rounded-full border border-slate-200 bg-slate-100"
-                            />
-                            <div>
-                              <div className="flex items-center gap-1.5">
-                                <h3 className="font-bold text-[#0F1E36]">{creator.name}</h3>
-                                {creator.isVerified && (
-                                  <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
-                                )}
+                      Followers
+                    </label>
+                    <select
+                      id="followers-filter"
+                      value={followersFilter}
+                      onChange={(e) => setFollowersFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                    >
+                      <option value="ALL">Any</option>
+                      <option value="10K-100K">10K–100K</option>
+                      <option value="100K-300K">100K–300K</option>
+                      <option value="300K+">300K+</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="budget-filter"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                    >
+                      Budget
+                    </label>
+                    <select
+                      id="budget-filter"
+                      value={budgetFilter}
+                      onChange={(e) => setBudgetFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                    >
+                      <option value="ALL">Any</option>
+                      <option value="UNDER_10K">&lt; ₹10K</option>
+                      <option value="10K_25K">₹10K–25K</option>
+                      <option value="25K+">₹25K+</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {filteredCreators.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 space-y-3">
+                  <p>No creators match your current search and filter criteria.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setNicheFilter("ALL");
+                      setLocationFilter("ALL");
+                      setLanguageFilter("ALL");
+                      setFollowersFilter("ALL");
+                      setBudgetFilter("ALL");
+                    }}
+                    className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#0F1E36] hover:bg-[#F6F7F9] cursor-pointer"
+                  >
+                    Reset All Filters
+                  </button>
+                </div>
+              ) : (
+                <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                  {filteredCreators.map((creator) => {
+                    const prof = creator.influencerProfile;
+                    if (!prof) return null;
+                    const startingRate = Math.min(prof.storyRate, prof.reelRate);
+                    const videos = (prof.referenceVideos ?? []).slice(0, 2);
+                    return (
+                      <div
+                        key={creator.id}
+                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:shadow-md"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              {creator.avatarUrl ? (
+                                <img
+                                  src={creator.avatarUrl}
+                                  alt={creator.name}
+                                  className="h-12 w-12 rounded-full border border-slate-200 bg-slate-100 object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-[#0F1E36] text-sm font-bold text-white">
+                                  {creator.name
+                                    .split(" ")
+                                    .map((p) => p[0])
+                                    .join("")
+                                    .slice(0, 2)
+                                    .toUpperCase()}
+                                </div>
+                              )}
+                              <div>
+                                <div className="flex items-center gap-1.5">
+                                  <h3 className="font-bold text-[#0F1E36]">{creator.name}</h3>
+                                  {creator.isVerified && (
+                                    <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500">{prof.niche}</p>
                               </div>
-                              <p className="text-xs text-slate-500">
-                                {prof.niche} • {creator.city}
-                              </p>
                             </div>
                           </div>
-                          <div className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-[#D97706]">
-                            <Star className="h-3.5 w-3.5 fill-current" />
-                            <span>{prof.rating.toFixed(1)}</span>
-                          </div>
-                        </div>
 
-                        <div className="mt-4 flex flex-wrap gap-1.5">
-                          {prof.languages.map((lang) => (
-                            <span
-                              key={lang}
-                              className="rounded-md bg-[#F6F7F9] px-2 py-0.5 text-[11px] font-medium text-slate-600"
-                            >
-                              {lang}
+                          {/* City + Language Badges */}
+                          <div className="mt-3 flex flex-wrap gap-1.5">
+                            <span className="rounded-md bg-[#0F1E36]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0F1E36]">
+                              {creator.city}
                             </span>
-                          ))}
-                        </div>
+                            {prof.languages.map((lang) => (
+                              <span
+                                key={lang}
+                                className="rounded-md bg-[#F6F7F9] px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                              >
+                                {lang}
+                              </span>
+                            ))}
+                          </div>
 
-                        <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-center">
-                          <div>
-                            <div className="text-[11px] text-slate-500">Followers</div>
-                            <div className="text-sm font-bold">
-                              {formatCompactCount(prof.followersCount)}
+                          {/* 3-Column Metrics Row */}
+                          <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-center">
+                            <div>
+                              <div className="text-[11px] text-slate-500">Followers</div>
+                              <div className="text-sm font-bold">
+                                {formatCompactCount(prof.followersCount)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-500">Avg. Reach</div>
+                              <div className="text-sm font-bold">
+                                {formatCompactCount(prof.avgReach)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-500">Rating</div>
+                              <div className="inline-flex items-center justify-center gap-0.5 text-sm font-bold text-[#D97706]">
+                                <span>{prof.rating.toFixed(1)}</span>
+                                <Star className="h-3.5 w-3.5 fill-current" />
+                              </div>
                             </div>
                           </div>
-                          <div>
-                            <div className="text-[11px] text-slate-500">Avg Reach</div>
-                            <div className="text-sm font-bold">
-                              {formatCompactCount(prof.avgReach)}
+
+                          {/* Transparent Starting Rate */}
+                          <div className="mt-3.5 rounded-xl border border-[#16A34A]/20 bg-[#16A34A]/5 px-3 py-2 text-xs font-semibold text-[#16A34A]">
+                            Transparent pricing: Starting from {formatINR(startingRate)}
+                          </div>
+
+                          {/* 2 Clickable Reference Video Thumbnails */}
+                          {videos.length > 0 && (
+                            <div className="mt-3.5 grid grid-cols-2 gap-2">
+                              {videos.map((vid) => (
+                                <button
+                                  key={vid.title}
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewVideo({
+                                      creatorName: creator.name,
+                                      title: vid.title,
+                                      thumbnail: vid.thumbnail,
+                                      url: vid.url,
+                                    })
+                                  }
+                                  className="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-left cursor-pointer"
+                                >
+                                  <img
+                                    src={vid.thumbnail}
+                                    alt={vid.title}
+                                    className="h-20 w-full object-cover transition group-hover:scale-105"
+                                  />
+                                  <div className="absolute inset-0 flex items-center justify-center bg-[#0F1E36]/35 transition group-hover:bg-[#0F1E36]/50">
+                                    <PlayCircle className="h-6 w-6 text-white" />
+                                  </div>
+                                  <div className="truncate bg-white px-2 py-1 text-[10px] font-semibold text-[#0F1E36]">
+                                    {vid.title}
+                                  </div>
+                                </button>
+                              ))}
                             </div>
-                          </div>
-                          <div>
-                            <div className="text-[11px] text-slate-500">Deals</div>
-                            <div className="text-sm font-bold">{prof.completedDealsCount}</div>
-                          </div>
-                        </div>
-
-                        <div className="mt-4 space-y-1.5 text-xs">
-                          <div className="flex justify-between text-slate-600">
-                            <span>Story Package</span>
-                            <span className="font-semibold text-[#0F1E36]">
-                              {formatINR(prof.storyRate)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-slate-600">
-                            <span>Dedicated Reel</span>
-                            <span className="font-semibold text-[#0F1E36]">
-                              {formatINR(prof.reelRate)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-slate-600">
-                            <span>Ambassador / mo</span>
-                            <span className="font-semibold text-[#0F1E36]">
-                              {formatINR(prof.ambassadorMonthlyRate)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-4">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
-                          {prof.instagramHandle && (
-                            <span className="inline-flex items-center gap-1">
-                              <AtSign className="h-3.5 w-3.5" />
-                              {prof.instagramHandle}
-                            </span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProposeCreator(creator);
-                            setProposalAmount(String(prof.reelRate));
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          <span>Propose Deal</span>
-                        </button>
+
+                        <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
+                          <button
+                            type="button"
+                            onClick={() => setProfileCreator(creator)}
+                            className="flex-1 rounded-xl border border-[#0F1E36]/20 bg-white px-3 py-2 text-xs font-semibold text-[#0F1E36] shadow-xs transition hover:bg-[#F6F7F9] cursor-pointer"
+                          >
+                            View Profile &amp; Rates
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!activeActor) return;
+                              setDirectMessageError(null);
+                              setDirectMessageInput("");
+                              setChatTarget({
+                                brandId: activeActor.id,
+                                influencerId: creator.id,
+                                peerName: creator.name,
+                              });
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>Chat</span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
 
             {/* Brand's Campaigns */}
-            <section>
+            <section id="active-campaigns">
               <h2 className="mb-3 text-lg font-bold tracking-tight">Your Active Campaigns</h2>
               <div className="grid gap-4 md:grid-cols-2">
                 {data.campaigns
@@ -578,8 +993,108 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
           </>
         )}
 
-        {/* CREATOR MODE: Open Campaigns + Creator Payout Profile */}
+        {/* CREATOR MODE: Message Requests + Open Campaigns + Creator Payout Profile */}
         {mode === "CREATOR" && activeActor?.influencerProfile && (
+          <>
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold tracking-tight">
+                  Brand Message Requests &amp; Chats
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Accept a business owner&apos;s message request before they can message you directly.
+                </p>
+              </div>
+              <span className="rounded-full bg-[#F6F7F9] px-3 py-1 text-xs font-semibold text-[#0F1E36]">
+                {creatorThreads.filter((t) => t.status === "PENDING").length} Pending
+              </span>
+            </div>
+
+            {creatorThreads.length === 0 ? (
+              <p className="rounded-xl bg-[#F6F7F9] p-4 text-xs text-slate-500">
+                No message requests from brands yet.
+              </p>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2">
+                {creatorThreads.map((thread) => (
+                  <div
+                    key={thread.id}
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-[#F6F7F9] p-4 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#0F1E36]">
+                          {thread.brand.name} • {thread.brand.city}
+                        </span>
+                        <StatusBadge
+                          status={
+                            thread.status === "ACCEPTED"
+                              ? "RELEASED"
+                              : thread.status === "DECLINED"
+                                ? "DISPUTED"
+                                : "FUNDED_HELD"
+                          }
+                          labelOverride={
+                            thread.status === "ACCEPTED"
+                              ? "Accepted"
+                              : thread.status === "DECLINED"
+                                ? "Declined"
+                                : "Pending Request"
+                          }
+                        />
+                      </div>
+                      <p className="mt-2 rounded-lg bg-white p-2.5 text-slate-700 border border-slate-200">
+                        {thread.introMessage}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-end gap-2">
+                      {thread.status === "PENDING" && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRespondMessageRequest(thread.id, "DECLINED")}
+                            className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-1.5 font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
+                          >
+                            Decline
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRespondMessageRequest(thread.id, "ACCEPTED")}
+                            className="rounded-xl bg-[#16A34A] px-3 py-1.5 font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                          >
+                            Accept Request
+                          </button>
+                        </>
+                      )}
+                      {thread.status === "ACCEPTED" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDirectMessageError(null);
+                            setDirectMessageInput("");
+                            setChatTarget({
+                              brandId: thread.brandId,
+                              influencerId: thread.influencerId,
+                              peerName: thread.brand.name,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 font-semibold text-white hover:bg-[#1A2F52] cursor-pointer"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>Open Chat ({thread.messages.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           <section className="grid gap-6 lg:grid-cols-3">
             <div className="lg:col-span-2 space-y-4">
               <div className="flex items-center justify-between">
@@ -680,6 +1195,7 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
               </div>
             </aside>
           </section>
+          </>
         )}
 
         {/* ADMIN MODE: Disputes & Privacy Guard Moderation */}
@@ -788,7 +1304,7 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
         )}
 
         {/* SHARED SECTION: Active Deals & Escrow Pipeline */}
-        <section>
+        <section id="deals-section">
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold tracking-tight">Deals & Escrow Tracker</h2>
@@ -986,9 +1502,8 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
                         {(ms.checklistItems ?? []).map((item) => (
                           <li key={item.label} className="flex items-center gap-2">
                             <CheckCircle2
-                              className={`h-3.5 w-3.5 ${
-                                item.done ? "text-[#16A34A]" : "text-slate-300"
-                              }`}
+                              className={`h-3.5 w-3.5 ${item.done ? "text-[#16A34A]" : "text-slate-300"
+                                }`}
                             />
                             <span className={item.done ? "line-through text-slate-400" : ""}>
                               {item.label}
@@ -1023,11 +1538,10 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
                   activeDeal.messages.map((msg) => (
                     <div
                       key={msg.id}
-                      className={`rounded-xl p-3 text-xs ${
-                        msg.isBlocked
-                          ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
-                          : "border border-slate-200 bg-white text-[#0F1E36]"
-                      }`}
+                      className={`rounded-xl p-3 text-xs ${msg.isBlocked
+                        ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
+                        : "border border-slate-200 bg-white text-[#0F1E36]"
+                        }`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="font-bold">{msg.sender.name}</span>
@@ -1204,6 +1718,255 @@ export function KaikaDashboard({ initialData }: { initialData: MarketplaceData }
             </div>
           </div>
         </div>
+      </ModalDrawer>
+
+      {/* CREATOR DIRECT MESSAGE / REQUEST DRAWER */}
+      <ModalDrawer
+        open={Boolean(chatTarget)}
+        onClose={() => setChatTarget(null)}
+        title={`Message ${chatTarget?.peerName ?? ""}`}
+        subtitle={
+          activeDirectThread?.status === "ACCEPTED"
+            ? "Request accepted • Privacy Guard active"
+            : activeDirectThread?.status === "PENDING"
+              ? "Message Request Pending Creator Approval"
+              : activeDirectThread?.status === "DECLINED"
+                ? "Message Request Declined"
+                : "Send a Message Request to start chatting"
+        }
+        variant="drawer"
+      >
+        {chatTarget && (
+          <div className="space-y-4">
+            {directMessageError && (
+              <div className="rounded-xl border border-[#DC2626]/30 bg-[#DC2626]/10 p-3 text-xs font-semibold text-[#DC2626]">
+                {directMessageError}
+              </div>
+            )}
+
+            {!activeDirectThread ? (
+              <form onSubmit={handleSendDirectMessage} className="space-y-4 text-xs">
+                <div className="rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 p-3.5 text-[#D97706]">
+                  <span className="font-bold">Message Request Rule:</span> Introduce your
+                  brand and campaign idea. Once{" "}
+                  <span className="font-semibold">{chatTarget.peerName}</span> accepts your
+                  request, you can message freely.
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-semibold text-[#0F1E36]">
+                    Message Request Note
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    value={directMessageInput}
+                    onChange={(e) => setDirectMessageInput(e.target.value)}
+                    placeholder={`Hi ${chatTarget.peerName}, we'd love to collaborate on an upcoming campaign...`}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs outline-none focus:border-[#16A34A]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy || !directMessageInput.trim()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Send Message Request</span>
+                </button>
+              </form>
+            ) : activeDirectThread.status === "PENDING" ? (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 p-4 text-[#D97706]">
+                  <div className="font-bold">Message Request Sent (Pending Acceptance)</div>
+                  <p className="mt-1">
+                    You can send additional messages once {chatTarget.peerName} accepts your
+                    request.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-[#F6F7F9] p-3.5">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    Your Request Note
+                  </div>
+                  <p className="mt-1 text-slate-700">{activeDirectThread.introMessage}</p>
+                </div>
+              </div>
+            ) : activeDirectThread.status === "DECLINED" ? (
+              <div className="rounded-xl border border-[#DC2626]/30 bg-[#DC2626]/10 p-4 text-xs text-[#DC2626]">
+                <div className="font-bold">Message Request Declined</div>
+                <p className="mt-1">
+                  {chatTarget.peerName} declined this message request.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-[#F6F7F9] p-3.5 max-h-96 overflow-y-auto">
+                  {activeDirectThread.messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`rounded-xl p-3 text-xs ${
+                        msg.isBlocked
+                          ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
+                          : "border border-slate-200 bg-white text-[#0F1E36]"
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="font-bold">{msg.sender.name}</span>
+                        <span className="text-[10px] opacity-70">
+                          {new Date(msg.createdAt).toLocaleTimeString("en-IN", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      {msg.isBlocked ? (
+                        <div>
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                            <span>Message Blocked by Privacy Guard</span>
+                          </div>
+                          <p className="mt-1 text-[11px]">{msg.blockReason}</p>
+                        </div>
+                      ) : (
+                        <p className="text-slate-700">{msg.content}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleSendDirectMessage} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={directMessageInput}
+                    onChange={(e) => setDirectMessageInput(e.target.value)}
+                    placeholder="Type message (phone numbers & UPI IDs are auto-blocked)..."
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F1E36]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !directMessageInput.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Send</span>
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        )}
+      </ModalDrawer>
+
+      {/* VIDEO PREVIEW MODAL */}
+      <ModalDrawer
+        open={Boolean(previewVideo)}
+        onClose={() => setPreviewVideo(null)}
+        title={previewVideo?.title ?? "Reference Video"}
+        subtitle={previewVideo ? `By ${previewVideo.creatorName}` : undefined}
+        variant="modal"
+      >
+        {previewVideo && (
+          <div className="space-y-4">
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-[#0F1E36]">
+              <img
+                src={previewVideo.thumbnail}
+                alt={previewVideo.title}
+                className="h-64 w-full object-cover"
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-600">
+                Reference portfolio clip for <span className="font-semibold text-[#0F1E36]">{previewVideo.creatorName}</span>
+              </span>
+              <a
+                href={previewVideo.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 font-semibold text-white hover:bg-[#15803D]"
+              >
+                <span>Open Full Video</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          </div>
+        )}
+      </ModalDrawer>
+
+      {/* CREATOR PROFILE & RATES MODAL */}
+      <ModalDrawer
+        open={Boolean(profileCreator)}
+        onClose={() => setProfileCreator(null)}
+        title={profileCreator?.name ?? "Creator Profile"}
+        subtitle={
+          profileCreator?.influencerProfile
+            ? `${profileCreator.influencerProfile.niche} • ${profileCreator.city}`
+            : undefined
+        }
+        variant="modal"
+      >
+        {profileCreator && profileCreator.influencerProfile && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-center">
+              <div>
+                <div className="text-[11px] text-slate-500">Followers</div>
+                <div className="text-sm font-bold">
+                  {formatCompactCount(profileCreator.influencerProfile.followersCount)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Avg. Reach</div>
+                <div className="text-sm font-bold">
+                  {formatCompactCount(profileCreator.influencerProfile.avgReach)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Completed Deals</div>
+                <div className="text-sm font-bold">
+                  {profileCreator.influencerProfile.completedDealsCount}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="font-bold text-[#0F1E36]">Transparent Rate Card</div>
+              <div className="flex justify-between text-slate-600">
+                <span>Story Package</span>
+                <span className="font-semibold text-[#0F1E36]">
+                  {formatINR(profileCreator.influencerProfile.storyRate)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Dedicated Reel</span>
+                <span className="font-semibold text-[#0F1E36]">
+                  {formatINR(profileCreator.influencerProfile.reelRate)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Brand Ambassador (Monthly)</span>
+                <span className="font-semibold text-[#0F1E36]">
+                  {formatINR(profileCreator.influencerProfile.ambassadorMonthlyRate)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = profileCreator;
+                  setProfileCreator(null);
+                  setProposeCreator(target);
+                  setProposalAmount(String(target.influencerProfile?.reelRate ?? 15000));
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Propose Deal</span>
+              </button>
+            </div>
+          </div>
+        )}
       </ModalDrawer>
     </div>
   );

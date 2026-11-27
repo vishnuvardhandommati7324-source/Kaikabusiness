@@ -48,6 +48,12 @@ enum DisputeStatus {
   RESOLVED_REFUNDED
 }
 
+enum MessageRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
 model User {
   id                  String   @id @default(cuid())
   email               String   @unique
@@ -67,6 +73,9 @@ model User {
   influencerDeals   Deal[]             @relation("InfluencerDeals")
   messages          Message[]
   disputesRaised    Dispute[]          @relation("DisputeRaisedBy")
+  brandThreads      DirectThread[]     @relation("BrandDirectThreads")
+  influencerThreads DirectThread[]     @relation("InfluencerDirectThreads")
+  directMessages    DirectMessage[]
 }
 
 model InfluencerProfile {
@@ -170,5 +179,44 @@ model Dispute {
   evidenceArtifacts Json
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
+}
+
+model OtpCode {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+}
+
+model DirectThread {
+  id           String               @id @default(cuid())
+  brandId      String
+  brand        User                 @relation("BrandDirectThreads", fields: [brandId], references: [id], onDelete: Cascade)
+  influencerId String
+  influencer   User                 @relation("InfluencerDirectThreads", fields: [influencerId], references: [id], onDelete: Cascade)
+  status       MessageRequestStatus @default(PENDING)
+  introMessage String
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  messages DirectMessage[]
+
+  @@unique([brandId, influencerId])
+}
+
+model DirectMessage {
+  id          String       @id @default(cuid())
+  threadId    String
+  thread      DirectThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  senderId    String
+  sender      User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  content     String
+  isBlocked   Boolean      @default(false)
+  blockReason String?
+  createdAt   DateTime     @default(now())
 }
 

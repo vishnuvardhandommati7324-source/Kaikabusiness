@@ -1,0 +1,125 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { detectOffPlatformContact } from "@/lib/privacyGuard";
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { brandId, influencerId, senderId, content } = body;
+
+    if (!brandId || !influencerId || !senderId || !content?.trim()) {
+      return NextResponse.json(
+        { error: "brandId, influencerId, senderId, and content are required." },
+        { status: 400 }
+      );
+    }
+
+    const trimmed = content.trim();
+    const sender = await prisma.user.findUnique({ where: { id: senderId } });
+    const blockReason =
+      sender?.privacyGuardEnabled !== false
+        ? detectOffPlatformContact(trimmed)
+        : null;
+
+    let thread = await prisma.directThread.findUnique({
+      where: {
+        brandId_influencerId: { brandId, influencerId },
+      },
+    });
+
+    // Rule 1: First contact from Business Owner creates a PENDING message request
+    if (!thread) {
+      thread = await prisma.directThread.create({
+        data: {
+          brandId,
+          influencerId,
+          status: "PENDING",
+          introMessage: blockReason
+            ? "[Message Request blocked by Privacy Guard]"
+            : trimmed,
+        },
+      });
+
+      const firstMessage = await prisma.directMessage.create({
+        data: {
+          threadId: thread.id,
+          senderId,
+          content: trimmed,
+          isBlocked: Boolean(blockReason),
+          blockReason,
+        },
+        include: {
+          sender: { select: { id: true, name: true, role: true } },
+        },
+      });
+
+      return NextResponse.json(
+        { thread, message: firstMessage, requestCreated: true },
+        { status: 201 }
+      );
+    }
+
+    // Rule 2: Business Owner cannot send further messages until Creator accepts
+    if (thread.status === "PENDING") {
+      return NextResponse.json(
+        { error: "Message request is pending. You can message once the creator accepts." },
+        { status: 403 }
+      );
+    }
+
+    if (thread.status === "DECLINED") {
+      return NextResponse.json(
+        { error: "This message request was declined by the creator." },
+        { status: 403 }
+      );
+    }
+
+    const message = await prisma.directMessage.create({
+      data: {
+        threadId: thread.id,
+        senderId,
+        content: trimmed,
+        isBlocked: Boolean(blockReason),
+        blockReason,
+      },
+      include: {
+        sender: { select: { id: true, name: true, role: true } },
+      },
+    });
+
+    return NextResponse.json({ thread, message }, { status: 201 });
+  } catch (error) {
+    console.error("POST /api/direct-messages error:", error);
+    return NextResponse.json(
+      { error: "Failed to process direct message." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { threadId, status } = body;
+
+    if (!threadId || (status !== "ACCEPTED" && status !== "DECLINED")) {
+      return NextResponse.json(
+        { error: "threadId and status (ACCEPTED or DECLINED) are required." },
+        { status: 400 }
+      );
+    }
+
+    const thread = await prisma.directThread.update({
+      where: { id: threadId },
+      data: { status },
+    });
+
+    return NextResponse.json({ thread });
+  } catch (error) {
+    console.error("PATCH /api/direct-messages error:", error);
+    return NextResponse.json(
+      { error: "Failed to update message request." },
+      { status: 500 }
+    );
+  }
+}
