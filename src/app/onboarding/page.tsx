@@ -1,7 +1,8 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { getSessionUser } from "@/lib/auth";
+import { getRoleDestination, getSessionUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import { OnboardingClient } from "@/components/OnboardingClient";
 
 async function OnboardingGate() {
@@ -11,11 +12,24 @@ async function OnboardingGate() {
     redirect("/login");
   }
 
+  const user = await prisma.user.findUnique({
+    where: { id: session.userId },
+    select: { name: true, email: true, role: true, isProfileComplete: true },
+  });
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  if (user.isProfileComplete) {
+    redirect(getRoleDestination(user.role));
+  }
+
   return (
     <OnboardingClient
-      userName={session.name}
-      userEmail={session.email}
-      currentRole={session.role}
+      userName={user.name}
+      userEmail={user.email}
+      currentRole={user.role}
     />
   );
 }

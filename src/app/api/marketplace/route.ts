@@ -11,7 +11,14 @@ export async function GET() {
       prisma.campaign.findMany({
         include: {
           brand: {
-            select: { id: true, name: true, city: true, avatarUrl: true, isVerified: true },
+            select: {
+              id: true,
+              name: true,
+              city: true,
+              avatarUrl: true,
+              isVerified: true,
+              brandProfile: { select: { contactName: true, brandName: true } },
+            },
           },
         },
         orderBy: { createdAt: "desc" },
@@ -20,7 +27,14 @@ export async function GET() {
         include: {
           campaign: true,
           brand: {
-            select: { id: true, name: true, city: true, avatarUrl: true, isVerified: true },
+            select: {
+              id: true,
+              name: true,
+              city: true,
+              avatarUrl: true,
+              isVerified: true,
+              brandProfile: { select: { contactName: true, brandName: true } },
+            },
           },
           influencer: {
             select: { id: true, name: true, city: true, avatarUrl: true, isVerified: true },

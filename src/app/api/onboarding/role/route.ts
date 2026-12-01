@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   createSessionToken,
-  getRoleDestination,
   getSessionUser,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
@@ -61,7 +60,10 @@ export async function POST(req: NextRequest) {
       name: updatedUser.name,
     });
 
-    const redirectTo = getRoleDestination(updatedUser.role);
+    const redirectTo =
+      updatedUser.role === "INFLUENCER"
+        ? "/onboarding/register?role=influencer"
+        : "/onboarding/register?role=brand";
     const res = NextResponse.json({
       ok: true,
       user: {

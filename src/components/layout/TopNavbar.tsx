@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Briefcase,
   LogOut,
-  Settings,
+  MessageSquare,
+  Pencil,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -22,8 +24,10 @@ interface TopNavbarProps {
   onNavChange?: (nav: "discover" | "campaigns" | "messages" | "wallet") => void;
   activeActorName: string;
   activeActorSubtitle: string;
+  activeActorAvatarUrl?: string | null;
   wallet: WalletSummary;
   onOpenWallet: () => void;
+  unreadMessagesCount?: number;
 }
 
 const MODE_TABS: {
@@ -44,18 +48,51 @@ export function TopNavbar({
   onNavChange,
   activeActorName,
   activeActorSubtitle,
+  activeActorAvatarUrl,
   wallet,
   onOpenWallet,
+  unreadMessagesCount = 0,
 }: TopNavbarProps) {
   const router = useRouter();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [liveUnreadCount, setLiveUnreadCount] = useState(unreadMessagesCount);
+
+  useEffect(() => {
+    if (mode !== "BRAND" && mode !== "CREATOR") return;
+    let cancelled = false;
+
+    const syncUnread = async () => {
+      try {
+        const res = await fetch("/api/messages/threads", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { totalUnread?: number };
+        if (!cancelled && typeof json.totalUnread === "number") {
+          setLiveUnreadCount(json.totalUnread);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    void syncUnread();
+    const handleFocus = () => {
+      void syncUnread();
+    };
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("pageshow", handleFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pageshow", handleFocus);
+    };
+  }, [mode]);
 
   async function handleLogout() {
     setLoggingOut(true);
     try {
       await fetch("/api/auth/logout", { method: "POST" });
-      setSettingsOpen(false);
+      setProfileOpen(false);
       router.push("/login");
     } finally {
       setLoggingOut(false);
@@ -120,6 +157,26 @@ export function TopNavbar({
                 ] as const
               ).map((item) => {
                 const isActive = activeNav === item.id;
+                if (item.id === "messages") {
+                  return (
+                    <Link
+                      key={item.id}
+                      href="/messages"
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        isActive
+                          ? "bg-white text-[#0F1E36] shadow-xs"
+                          : "text-slate-200 hover:bg-white/10 hover:text-white"
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {liveUnreadCount > 0 && (
+                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#16A34A] px-1 text-[10px] font-bold text-white">
+                          {liveUnreadCount > 99 ? "99+" : liveUnreadCount}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                }
                 return (
                   <button
                     key={item.id}
@@ -142,11 +199,29 @@ export function TopNavbar({
                 );
               })}
             </nav>
+          ) : mode === "CREATOR" ? (
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white">
+                <Sparkles className="h-3.5 w-3.5 text-[#16A34A]" />
+                <span>Creator Mode</span>
+              </div>
+              <Link
+                href="/messages"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
+                <span>Messages</span>
+                {liveUnreadCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#16A34A] px-1 text-[10px] font-bold text-white">
+                    {liveUnreadCount > 99 ? "99+" : liveUnreadCount}
+                  </span>
+                )}
+              </Link>
+            </div>
           ) : (
             <div className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white">
-              {mode === "CREATOR" && <Sparkles className="h-3.5 w-3.5 text-[#16A34A]" />}
-              {mode === "ADMIN" && <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />}
-              <span>{mode === "CREATOR" ? "Creator Mode" : "Admin Mode"}</span>
+              <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+              <span>Admin Mode</span>
             </div>
           )}
 
@@ -162,9 +237,22 @@ export function TopNavbar({
                 <span>Brand Mode</span>
               </div>
             )}
-            <div className="hidden items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 md:flex">
-              <UserCheck className="h-4 w-4 text-[#16A34A]" />
-              <div className="leading-tight">
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 transition hover:bg-white/20 cursor-pointer"
+              aria-label="Open Profile"
+            >
+              {activeActorAvatarUrl ? (
+                <img
+                  src={activeActorAvatarUrl}
+                  alt={activeActorName}
+                  className="h-6 w-6 rounded-full object-cover border border-white/20"
+                />
+              ) : (
+                <UserCheck className="h-4 w-4 text-[#16A34A]" />
+              )}
+              <div className="leading-tight text-left hidden sm:block">
                 <div className="text-xs font-semibold text-white">
                   {activeActorName}
                 </div>
@@ -172,63 +260,47 @@ export function TopNavbar({
                   {activeActorSubtitle}
                 </div>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20 cursor-pointer"
-              aria-label="Settings"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Settings</span>
             </button>
           </div>
         </div>
       </header>
 
       <ModalDrawer
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        title="Account & Settings"
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        title="My Profile"
         subtitle={`${activeActorName} • ${activeActorSubtitle}`}
         variant="modal"
       >
         <div className="space-y-5 text-xs">
-          <div className="rounded-xl border border-slate-200 bg-[#F6F7F9] p-4 space-y-2">
-            <div className="font-semibold text-[#0F1E36]">Active Workspace</div>
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Profile</span>
-              <span className="font-semibold text-[#0F1E36]">{activeActorName}</span>
-            </div>
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Role</span>
-              <span className="font-semibold text-[#0F1E36]">{activeActorSubtitle}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-slate-200 p-4">
-            <div>
-              <div className="font-semibold text-[#0F1E36]">Switch Account Role</div>
-              <div className="text-[11px] text-slate-500">
-                Change between Influencer and Business Owner onboarding
+          <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-[#F6F7F9] p-4">
+            {activeActorAvatarUrl ? (
+              <img
+                src={activeActorAvatarUrl}
+                alt={activeActorName}
+                className="h-14 w-14 rounded-full object-cover border-2 border-[#16A34A]"
+              />
+            ) : (
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#0F1E36] text-base font-bold text-white">
+                {activeActorName.slice(0, 2).toUpperCase()}
               </div>
+            )}
+            <div>
+              <div className="text-sm font-bold text-[#0F1E36]">{activeActorName}</div>
+              <div className="text-slate-500">{activeActorSubtitle}</div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsOpen(false);
-                router.push("/onboarding");
-              }}
-              className="rounded-xl border border-slate-300 px-3 py-1.5 font-semibold text-[#0F1E36] hover:bg-[#F6F7F9] cursor-pointer"
-            >
-              Onboarding
-            </button>
           </div>
 
-          <div className="border-t border-slate-200 pt-4 flex items-center justify-between">
-            <span className="text-slate-500">
-              End your current session and return to the login screen.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+            <Link
+              href="/profile"
+              onClick={() => setProfileOpen(false)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-4 py-2 font-semibold text-white transition hover:bg-[#1A2F52]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Edit Profile</span>
+            </Link>
+
             <button
               type="button"
               disabled={loggingOut}

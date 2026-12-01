@@ -27,7 +27,13 @@ export async function loadMarketplaceData(): Promise<MarketplaceData> {
           select: { id: true, title: true, deliverableType: true, niche: true },
         },
         brand: {
-          select: { id: true, name: true, city: true, isVerified: true },
+          select: {
+            id: true,
+            name: true,
+            city: true,
+            isVerified: true,
+            brandProfile: { select: { contactName: true, brandName: true } },
+          },
         },
         influencer: {
           select: { id: true, name: true, city: true, isVerified: true },

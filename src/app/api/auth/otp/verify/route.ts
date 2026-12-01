@@ -71,7 +71,13 @@ export async function POST(req: NextRequest) {
       name: user.name,
     });
 
-    const redirectTo = getRoleDestination(user.role);
+    const redirectTo = user.isProfileComplete
+      ? getRoleDestination(user.role)
+      : user.role === "BRAND"
+        ? "/onboarding/register?role=brand"
+        : user.role === "INFLUENCER"
+          ? "/onboarding/register?role=influencer"
+          : "/onboarding";
     const res = NextResponse.json({
       ok: true,
       user: { id: user.id, email: user.email, role: user.role, name: user.name },

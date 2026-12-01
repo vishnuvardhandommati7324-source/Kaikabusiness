@@ -29,14 +29,23 @@ export async function POST(req: NextRequest) {
 
     // Rule 1: First contact from Business Owner creates a PENDING message request
     if (!thread) {
+      const preview = blockReason
+        ? "Message blocked by Privacy Guard"
+        : trimmed.slice(0, 100);
+
       thread = await prisma.directThread.create({
         data: {
           brandId,
           influencerId,
           status: "PENDING",
+          negotiationStatus: "NEGOTIATING",
           introMessage: blockReason
             ? "[Message Request blocked by Privacy Guard]"
             : trimmed,
+          lastMessageAt: new Date(),
+          lastMessagePreview: preview,
+          influencerUnreadCount: senderId === brandId ? 1 : 0,
+          brandUnreadCount: senderId === influencerId ? 1 : 0,
         },
       });
 
@@ -74,18 +83,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const message = await prisma.directMessage.create({
-      data: {
-        threadId: thread.id,
-        senderId,
-        content: trimmed,
-        isBlocked: Boolean(blockReason),
-        blockReason,
-      },
-      include: {
-        sender: { select: { id: true, name: true, role: true } },
-      },
-    });
+    const preview = blockReason
+      ? "Message blocked by Privacy Guard"
+      : trimmed.slice(0, 100);
+
+    const [message] = await prisma.$transaction([
+      prisma.directMessage.create({
+        data: {
+          threadId: thread.id,
+          senderId,
+          content: trimmed,
+          isBlocked: Boolean(blockReason),
+          blockReason,
+        },
+        include: {
+          sender: { select: { id: true, name: true, role: true } },
+        },
+      }),
+      prisma.directThread.update({
+        where: { id: thread.id },
+        data: {
+          lastMessageAt: new Date(),
+          lastMessagePreview: preview,
+          ...(senderId === brandId
+            ? { influencerUnreadCount: { increment: 1 } }
+            : { brandUnreadCount: { increment: 1 } }),
+        },
+      }),
+    ]);
 
     return NextResponse.json({ thread, message }, { status: 201 });
   } catch (error) {

@@ -76,7 +76,13 @@ export async function GET(req: NextRequest) {
       name: user.name,
     });
 
-    const destination = getRoleDestination(user.role);
+    const destination = user.isProfileComplete
+      ? getRoleDestination(user.role)
+      : user.role === "BRAND"
+        ? "/onboarding/register?role=brand"
+        : user.role === "INFLUENCER"
+          ? "/onboarding/register?role=influencer"
+          : "/onboarding";
     const res = NextResponse.redirect(new URL(destination, origin));
     res.cookies.set(SESSION_COOKIE_NAME, token, {
       httpOnly: true,

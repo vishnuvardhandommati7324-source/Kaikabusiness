@@ -74,6 +74,6 @@ export async function getSessionUser(): Promise<SessionPayload | null> {
 export function getRoleDestination(role: string): string {
   if (role === "BRAND") return "/discover";
   if (role === "INFLUENCER") return "/creator/dashboard";
-  if (role === "ADMIN") return "/";
+  if (role === "ADMIN") return "/admin";
   return "/onboarding";
 }

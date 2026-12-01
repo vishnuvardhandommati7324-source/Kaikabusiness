@@ -2,8 +2,8 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  AtSign,
   ArrowUpRight,
   Calendar,
   CheckCircle2,
@@ -26,6 +26,8 @@ import { formatCompactCount, formatINR, formatTimeRemaining } from "@/lib/format
 import { TopNavbar } from "@/components/layout/TopNavbar";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
+import { ScrollReveal } from "@/components/ui/ScrollReveal";
+import { BrandSpotlightFlow } from "@/components/BrandSpotlightFlow";
 
 export interface MarketplaceUser {
   id: string;
@@ -101,6 +103,7 @@ export interface MarketplaceDeal {
     name: string;
     city: string;
     isVerified: boolean;
+    brandProfile?: { contactName: string; brandName: string } | null;
   };
   influencer: {
     id: string;
@@ -140,6 +143,8 @@ export interface MarketplaceDirectThread {
   influencerId: string;
   status: "PENDING" | "ACCEPTED" | "DECLINED";
   introMessage: string;
+  brandUnreadCount?: number;
+  influencerUnreadCount?: number;
   createdAt: string;
   updatedAt: string;
   brand: { id: string; name: string; city: string; isVerified: boolean };
@@ -171,13 +176,22 @@ export function KaikaDashboard({
   lockMode = false,
   signedInUserId,
   signedInUserName,
+  signedInUserAvatarUrl,
+  isFirstVisit = false,
+  initialNicheFilter = "ALL",
+  initialBudgetFilter = "ALL",
 }: {
   initialData: MarketplaceData;
   initialMode?: AppMode;
   lockMode?: boolean;
   signedInUserId?: string;
   signedInUserName?: string;
+  signedInUserAvatarUrl?: string | null;
+  isFirstVisit?: boolean;
+  initialNicheFilter?: string;
+  initialBudgetFilter?: string;
 }) {
+  const router = useRouter();
   const [data, setData] = useState<MarketplaceData>(initialData);
   const [mode, setMode] = useState<AppMode>(initialMode);
 
@@ -189,11 +203,15 @@ export function KaikaDashboard({
   const [selectedCreatorId, setSelectedCreatorId] = useState<string>(creators[0]?.id ?? "");
   const [activeNav, setActiveNav] = useState<"discover" | "campaigns" | "messages" | "wallet">("discover");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [nicheFilter, setNicheFilter] = useState<string>("ALL");
+  const [nicheFilter, setNicheFilter] = useState<string>(initialNicheFilter);
   const [locationFilter, setLocationFilter] = useState<string>("ALL");
   const [languageFilter, setLanguageFilter] = useState<string>("ALL");
   const [followersFilter, setFollowersFilter] = useState<string>("ALL");
-  const [budgetFilter, setBudgetFilter] = useState<string>("ALL");
+  const [budgetFilter, setBudgetFilter] = useState<string>(initialBudgetFilter);
+  const [sortBy, setSortBy] = useState<"RATING" | "FOLLOWERS" | "RATE_ASC">("RATING");
+  const [showFullDashboard, setShowFullDashboard] = useState<boolean>(
+    initialNicheFilter !== "ALL" || initialBudgetFilter !== "ALL"
+  );
   const [previewVideo, setPreviewVideo] = useState<{
     creatorName: string;
     title: string;
@@ -251,6 +269,47 @@ export function KaikaDashboard({
     };
   }, [activeActor, data.deals, mode]);
 
+  const unreadMessagesCount = useMemo(() => {
+    if (!activeActor || mode === "ADMIN") return 0;
+    return data.directThreads.reduce((sum, t) => {
+      if (mode === "BRAND" && t.brandId === activeActor.id) {
+        return sum + (t.brandUnreadCount ?? 0);
+      }
+      if (mode === "CREATOR" && t.influencerId === activeActor.id) {
+        return sum + (t.influencerUnreadCount ?? 0);
+      }
+      return sum;
+    }, 0);
+  }, [activeActor, data.directThreads, mode]);
+
+  const openMessagesThread = async (payload: {
+    brandId: string;
+    influencerId: string;
+    campaignId?: string | null;
+    introMessage?: string;
+  }) => {
+    const existing = data.directThreads.find(
+      (t) => t.brandId === payload.brandId && t.influencerId === payload.influencerId
+    );
+    if (existing && !payload.introMessage) {
+      router.push(`/messages?threadId=${encodeURIComponent(existing.id)}`);
+      return;
+    }
+    try {
+      const res = await fetch("/api/messages/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as { ok?: boolean; redirectTo?: string };
+      if (json.redirectTo) {
+        router.push(json.redirectTo);
+      }
+    } catch (err) {
+      console.error("Failed to open messages thread", err);
+    }
+  };
+
   const activeDeal = useMemo(
     () => data.deals.find((d) => d.id === activeDealId) ?? null,
     [data.deals, activeDealId]
@@ -297,6 +356,22 @@ export function KaikaDashboard({
     return Array.from(new Set([...defaults, ...fromDb]));
   }, [creators]);
 
+  const hasActiveFilter = Boolean(
+    searchQuery.trim() ||
+      nicheFilter !== "ALL" ||
+      locationFilter !== "ALL" ||
+      languageFilter !== "ALL" ||
+      followersFilter !== "ALL" ||
+      budgetFilter !== "ALL"
+  );
+
+  const featuredTopThree = useMemo(() => {
+    return creators
+      .filter((c) => Boolean(c.influencerProfile))
+      .sort((a, b) => (b.influencerProfile?.rating ?? 0) - (a.influencerProfile?.rating ?? 0))
+      .slice(0, 3);
+  }, [creators]);
+
   const filteredCreators = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return creators
@@ -339,7 +414,15 @@ export function KaikaDashboard({
 
         return true;
       })
-      .sort((a, b) => (b.influencerProfile?.rating ?? 0) - (a.influencerProfile?.rating ?? 0));
+      .sort((a, b) => {
+        const pa = a.influencerProfile!;
+        const pb = b.influencerProfile!;
+        if (sortBy === "FOLLOWERS") return pb.followersCount - pa.followersCount;
+        if (sortBy === "RATE_ASC") {
+          return Math.min(pa.storyRate, pa.reelRate) - Math.min(pb.storyRate, pb.reelRate);
+        }
+        return pb.rating - pa.rating;
+      });
   }, [
     creators,
     searchQuery,
@@ -348,6 +431,7 @@ export function KaikaDashboard({
     languageFilter,
     followersFilter,
     budgetFilter,
+    sortBy,
   ]);
 
   async function refreshMarketplace() {
@@ -535,11 +619,14 @@ export function KaikaDashboard({
               ? `Creator • ${activeActor?.city ?? "India"}`
               : "Trust & Escrow Admin"
         }
+        activeActorAvatarUrl={signedInUserAvatarUrl ?? activeActor?.avatarUrl}
         wallet={wallet}
         onOpenWallet={() => setWalletOpen(true)}
+        unreadMessagesCount={unreadMessagesCount}
       />
 
-      {/* Hero Banner in Deep Navy (#0F1E36) */}
+      {/* Hero Banner in Deep Navy (#0F1E36) - hidden in initial Top 3 Spotlight view */}
+      {!(mode === "BRAND" && !showFullDashboard) && (
       <section className="bg-[#0F1E36] text-white border-b border-white/10">
         <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
@@ -549,8 +636,10 @@ export function KaikaDashboard({
                 <span>Escrow-Protected • 72h Auto-Release • Privacy Guard Active</span>
               </div>
               <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
-                {mode === "BRAND" && `Welcome back, ${activeActor?.name}`}
-                {mode === "CREATOR" && `Creator Studio • ${activeActor?.name}`}
+                {mode === "BRAND" &&
+                  `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
+                {mode === "CREATOR" &&
+                  `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
                 {mode === "ADMIN" && "Kaika Trust, Escrow & Dispute Resolution Desk"}
               </h1>
               <p className="mt-1.5 text-sm text-slate-300">
@@ -566,15 +655,29 @@ export function KaikaDashboard({
             {/* Persona / Role Status */}
             <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-white/5 p-3">
               {lockMode ? (
-                <div className="flex items-center gap-2 px-2 text-xs text-slate-200">
-                  <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
-                  <span>
-                    {mode === "BRAND"
-                      ? `Brand Portal • ${signedInUserName ?? activeActor?.name}`
-                      : mode === "CREATOR"
-                        ? `Creator Studio • ${signedInUserName ?? activeActor?.name}`
-                        : `Admin Desk • ${signedInUserName ?? activeActor?.name}`}
-                  </span>
+                <div className="flex flex-wrap items-center gap-3 px-2 text-xs text-slate-200">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
+                    <span>
+                      {mode === "BRAND"
+                        ? `Brand Portal • ${signedInUserName ?? activeActor?.name}`
+                        : mode === "CREATOR"
+                          ? `Creator Studio • ${signedInUserName ?? activeActor?.name}`
+                          : `Admin Desk • ${signedInUserName ?? activeActor?.name}`}
+                    </span>
+                  </div>
+                  {mode === "BRAND" && showFullDashboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFullDashboard(false);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 cursor-pointer"
+                    >
+                      ← Top 3 Spotlight
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
@@ -629,157 +732,238 @@ export function KaikaDashboard({
           </div>
         </div>
       </section>
+      )}
 
       <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
-        {/* BRAND MODE: Creator Discovery + Active Deals */}
-        {mode === "BRAND" && (
+        {/* BRAND MODE: Step 1-3 Spotlight Flow OR Full Brand Dashboard */}
+        {mode === "BRAND" && !showFullDashboard ? (
+          <BrandSpotlightFlow
+            topThreeCreators={featuredTopThree}
+            onEnterFullDashboard={() => {
+              setShowFullDashboard(true);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            onPreviewSample={(sample) => setPreviewVideo(sample)}
+          />
+        ) : mode === "BRAND" && showFullDashboard ? (
           <>
-            <section>
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <Link
-                    href="/campaigns/add"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D]"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>+ Post a Campaign</span>
-                  </Link>
-                  <div>
-                    <h2 className="text-lg font-bold tracking-tight">Verified Creator Directory</h2>
-                    <p className="text-xs text-slate-500">
-                      Filter vetted Indian creators by category, city, language, reach, and starting rate.
-                    </p>
-                  </div>
+            {/* 4 KPI Summary Cards */}
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">Active Campaigns</div>
+                <div className="mt-1.5 text-2xl font-bold text-[#0F1E36]">
+                  {data.campaigns.filter((c) => c.status !== "COMPLETED").length}
                 </div>
-                <span className="rounded-full bg-[#16A34A]/10 border border-[#16A34A]/25 px-3 py-1 text-xs font-semibold text-[#16A34A]">
-                  {filteredCreators.length} Creators Found
-                </span>
+                <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
+                  Live briefs accepting pitches
+                </div>
               </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">
+                  Escrow Protected Balance
+                </div>
+                <div className="mt-1.5 text-2xl font-bold text-[#D97706]">
+                  {formatINR(wallet.heldBalance)}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                  Locked safely until live post
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">
+                  Vetted Creators Available
+                </div>
+                <div className="mt-1.5 text-2xl font-bold text-[#0F1E36]">
+                  {creators.length}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
+                  100% KYC &amp; PAN verified
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">Avg. Campaign ROI</div>
+                <div className="mt-1.5 text-2xl font-bold text-[#16A34A]">3.8x</div>
+                <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                  Across Indian D2C campaigns
+                </div>
+              </div>
+            </section>
 
-              {/* Multi-Parameter Search & Filter Bar */}
-              <div className="mb-6 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-2 lg:grid-cols-6">
-                <div className="lg:col-span-2">
-                  <label
-                    htmlFor="creator-search"
-                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-                  >
-                    Search
-                  </label>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="creator-search"
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search creator, niche, handle..."
-                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] py-2 pl-8 pr-3 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
-                    />
+            <section>
+              {/* Premium Top-Level Search, Niche & Sorting Bar */}
+              <div className="mb-8 rounded-3xl border border-[#0F1E36]/15 bg-white p-5 shadow-lg">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Link
+                      href="/campaigns/add"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#15803D]"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>+ Post a Campaign</span>
+                    </Link>
+                    <div>
+                      <h2 className="text-lg font-bold tracking-tight text-[#0F1E36]">
+                        {hasActiveFilter
+                          ? "Filtered Creator Matches"
+                          : "Verified Creator Directory"}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Browse all vetted Indian creators by niche, city, language, reach, and budget.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full border border-[#16A34A]/25 bg-[#16A34A]/10 px-3 py-1 text-xs font-semibold text-[#16A34A]">
+                      {filteredCreators.length} Creators
+                    </span>
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="niche-filter"
-                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-                  >
-                    Category
-                  </label>
-                  <select
-                    id="niche-filter"
-                    value={nicheFilter}
-                    onChange={(e) => setNicheFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
-                  >
-                    <option value="ALL">All Categories</option>
-                    <option value="Fashion & Lifestyle">Fashion &amp; Lifestyle</option>
-                    <option value="Tech & Gadgets">Tech &amp; Gadgets</option>
-                    <option value="Food">Food</option>
-                    <option value="Fitness">Fitness</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="location-filter"
-                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-                  >
-                    City
-                  </label>
-                  <select
-                    id="location-filter"
-                    value={locationFilter}
-                    onChange={(e) => setLocationFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
-                  >
-                    <option value="ALL">All Cities</option>
-                    {uniqueCities.map((city) => (
-                      <option key={city} value={city}>
-                        {city}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="language-filter"
-                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-                  >
-                    Language
-                  </label>
-                  <select
-                    id="language-filter"
-                    value={languageFilter}
-                    onChange={(e) => setLanguageFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
-                  >
-                    <option value="ALL">All Languages</option>
-                    {uniqueLanguages.map((lang) => (
-                      <option key={lang} value={lang}>
-                        {lang}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
+                  <div className="lg:col-span-2">
                     <label
-                      htmlFor="followers-filter"
+                      htmlFor="creator-search"
                       className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
                     >
-                      Followers
+                      Search Creators &amp; Niches
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="creator-search"
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search name, niche, city..."
+                        className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] py-2 pl-8 pr-3 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="niche-filter"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                    >
+                      Niche / Category
                     </label>
                     <select
-                      id="followers-filter"
-                      value={followersFilter}
-                      onChange={(e) => setFollowersFilter(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                      id="niche-filter"
+                      value={nicheFilter}
+                      onChange={(e) => setNicheFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
                     >
-                      <option value="ALL">Any</option>
-                      <option value="10K-100K">10K–100K</option>
-                      <option value="100K-300K">100K–300K</option>
-                      <option value="300K+">300K+</option>
+                      <option value="ALL">All Categories</option>
+                      <option value="Fashion & Lifestyle">Fashion &amp; Lifestyle</option>
+                      <option value="Tech & Gadgets">Tech &amp; Gadgets</option>
+                      <option value="Food">Food</option>
+                      <option value="Fitness">Fitness</option>
                     </select>
                   </div>
+
                   <div>
                     <label
-                      htmlFor="budget-filter"
+                      htmlFor="location-filter"
                       className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
                     >
-                      Budget
+                      City
                     </label>
                     <select
-                      id="budget-filter"
-                      value={budgetFilter}
-                      onChange={(e) => setBudgetFilter(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                      id="location-filter"
+                      value={locationFilter}
+                      onChange={(e) => setLocationFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
                     >
-                      <option value="ALL">Any</option>
-                      <option value="UNDER_10K">&lt; ₹10K</option>
-                      <option value="10K_25K">₹10K–25K</option>
-                      <option value="25K+">₹25K+</option>
+                      <option value="ALL">All Cities</option>
+                      {uniqueCities.map((city) => (
+                        <option key={city} value={city}>
+                          {city}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="language-filter"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                    >
+                      Language
+                    </label>
+                    <select
+                      id="language-filter"
+                      value={languageFilter}
+                      onChange={(e) => setLanguageFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                    >
+                      <option value="ALL">All Languages</option>
+                      {uniqueLanguages.map((lang) => (
+                        <option key={lang} value={lang}>
+                          {lang}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label
+                        htmlFor="followers-filter"
+                        className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                      >
+                        Followers
+                      </label>
+                      <select
+                        id="followers-filter"
+                        value={followersFilter}
+                        onChange={(e) => setFollowersFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                      >
+                        <option value="ALL">Any</option>
+                        <option value="10K-100K">10K–100K</option>
+                        <option value="100K-300K">100K–300K</option>
+                        <option value="300K+">300K+</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="budget-filter"
+                        className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                      >
+                        Budget
+                      </label>
+                      <select
+                        id="budget-filter"
+                        value={budgetFilter}
+                        onChange={(e) => setBudgetFilter(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-2 py-2 text-xs font-medium text-[#0F1E36] outline-none focus:border-[#16A34A] focus:bg-white"
+                      >
+                        <option value="ALL">Any</option>
+                        <option value="UNDER_10K">&lt; ₹10K</option>
+                        <option value="10K_25K">₹10K–25K</option>
+                        <option value="25K+">₹25K+</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sort-by"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                    >
+                      Sort By
+                    </label>
+                    <select
+                      id="sort-by"
+                      value={sortBy}
+                      onChange={(e) =>
+                        setSortBy(e.target.value as "RATING" | "FOLLOWERS" | "RATE_ASC")
+                      }
+                      className="w-full rounded-xl border border-[#0F1E36]/25 bg-[#0F1E36]/5 px-2.5 py-2 text-xs font-semibold text-[#0F1E36] outline-none focus:border-[#16A34A]"
+                    >
+                      <option value="RATING">Top Rated</option>
+                      <option value="FOLLOWERS">Highest Followers</option>
+                      <option value="RATE_ASC">Lowest Rate</option>
                     </select>
                   </div>
                 </div>
@@ -804,152 +988,153 @@ export function KaikaDashboard({
                   </button>
                 </div>
               ) : (
-                <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-                  {filteredCreators.map((creator) => {
+                <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  {filteredCreators.map((creator, idx) => {
                     const prof = creator.influencerProfile;
                     if (!prof) return null;
                     const startingRate = Math.min(prof.storyRate, prof.reelRate);
                     const videos = (prof.referenceVideos ?? []).slice(0, 2);
+
                     return (
-                      <div
-                        key={creator.id}
-                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:shadow-md"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3">
-                              {creator.avatarUrl ? (
-                                <img
-                                  src={creator.avatarUrl}
-                                  alt={creator.name}
-                                  className="h-12 w-12 rounded-full border border-slate-200 bg-slate-100 object-cover"
-                                />
-                              ) : (
-                                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-[#0F1E36] text-sm font-bold text-white">
-                                  {creator.name
-                                    .split(" ")
-                                    .map((p) => p[0])
-                                    .join("")
-                                    .slice(0, 2)
-                                    .toUpperCase()}
+                      <ScrollReveal key={creator.id} index={idx}>
+                        <div className="flex h-full flex-col justify-between overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xs transition duration-300 hover:-translate-y-1 hover:shadow-md">
+                          <div className="flex flex-1 flex-col justify-between p-5">
+                            <div>
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  {creator.avatarUrl ? (
+                                    <img
+                                      src={creator.avatarUrl}
+                                      alt={creator.name}
+                                      className="h-12 w-12 rounded-full border border-slate-200 bg-slate-100 object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-[#0F1E36] text-sm font-bold text-white">
+                                      {creator.name
+                                        .split(" ")
+                                        .map((p) => p[0])
+                                        .join("")
+                                        .slice(0, 2)
+                                        .toUpperCase()}
+                                    </div>
+                                  )}
+                                  <div>
+                                    <div className="flex items-center gap-1.5">
+                                      <h3 className="font-bold text-[#0F1E36]">{creator.name}</h3>
+                                      {creator.isVerified && (
+                                        <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-slate-500">{prof.niche}</p>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* City + Language Badges */}
+                              <div className="mt-3 flex flex-wrap gap-1.5">
+                                <span className="rounded-md bg-[#0F1E36]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0F1E36]">
+                                  {creator.city}
+                                </span>
+                                {prof.languages.map((lang) => (
+                                  <span
+                                    key={lang}
+                                    className="rounded-md bg-[#F6F7F9] px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                                  >
+                                    {lang}
+                                  </span>
+                                ))}
+                              </div>
+
+                              {/* 3-Column Metrics Row */}
+                              <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-center">
+                                <div>
+                                  <div className="text-[11px] text-slate-500">Followers</div>
+                                  <div className="text-sm font-bold">
+                                    {formatCompactCount(prof.followersCount)}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-slate-500">Avg. Reach</div>
+                                  <div className="text-sm font-bold">
+                                    {formatCompactCount(prof.avgReach)}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-slate-500">Rating</div>
+                                  <div className="inline-flex items-center justify-center gap-0.5 text-sm font-bold text-[#D97706]">
+                                    <span>{prof.rating.toFixed(1)}</span>
+                                    <Star className="h-3.5 w-3.5 fill-current" />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Transparent Starting Rate */}
+                              <div className="mt-3.5 rounded-xl border border-[#16A34A]/20 bg-[#16A34A]/5 px-3 py-2 text-xs font-semibold text-[#16A34A]">
+                                Transparent pricing: Starting from {formatINR(startingRate)}
+                              </div>
+
+                              {/* 2 Clickable Reference Video Thumbnails */}
+                              {videos.length > 0 && (
+                                <div className="mt-3.5 grid grid-cols-2 gap-2">
+                                  {videos.map((vid) => (
+                                    <button
+                                      key={vid.title}
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewVideo({
+                                          creatorName: creator.name,
+                                          title: vid.title,
+                                          thumbnail: vid.thumbnail,
+                                          url: vid.url,
+                                        })
+                                      }
+                                      className="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-left cursor-pointer"
+                                    >
+                                      <img
+                                        src={vid.thumbnail}
+                                        alt={vid.title}
+                                        className="h-20 w-full object-cover transition group-hover:scale-105"
+                                      />
+                                      <div className="absolute inset-0 flex items-center justify-center bg-[#0F1E36]/35 transition group-hover:bg-[#0F1E36]/50">
+                                        <PlayCircle className="h-6 w-6 text-white" />
+                                      </div>
+                                      <div className="truncate bg-white px-2 py-1 text-[10px] font-semibold text-[#0F1E36]">
+                                        {vid.title}
+                                      </div>
+                                    </button>
+                                  ))}
                                 </div>
                               )}
-                              <div>
-                                <div className="flex items-center gap-1.5">
-                                  <h3 className="font-bold text-[#0F1E36]">{creator.name}</h3>
-                                  {creator.isVerified && (
-                                    <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
-                                  )}
-                                </div>
-                                <p className="text-xs text-slate-500">{prof.niche}</p>
-                              </div>
                             </div>
-                          </div>
 
-                          {/* City + Language Badges */}
-                          <div className="mt-3 flex flex-wrap gap-1.5">
-                            <span className="rounded-md bg-[#0F1E36]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0F1E36]">
-                              {creator.city}
-                            </span>
-                            {prof.languages.map((lang) => (
-                              <span
-                                key={lang}
-                                className="rounded-md bg-[#F6F7F9] px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                            <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
+                              <Link
+                                href={`/influencers/${creator.id}`}
+                                className="flex-1 rounded-xl border border-[#0F1E36]/20 bg-white px-3 py-2 text-center text-xs font-semibold text-[#0F1E36] shadow-xs transition hover:bg-[#F6F7F9]"
                               >
-                                {lang}
-                              </span>
-                            ))}
-                          </div>
-
-                          {/* 3-Column Metrics Row */}
-                          <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-center">
-                            <div>
-                              <div className="text-[11px] text-slate-500">Followers</div>
-                              <div className="text-sm font-bold">
-                                {formatCompactCount(prof.followersCount)}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[11px] text-slate-500">Avg. Reach</div>
-                              <div className="text-sm font-bold">
-                                {formatCompactCount(prof.avgReach)}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[11px] text-slate-500">Rating</div>
-                              <div className="inline-flex items-center justify-center gap-0.5 text-sm font-bold text-[#D97706]">
-                                <span>{prof.rating.toFixed(1)}</span>
-                                <Star className="h-3.5 w-3.5 fill-current" />
-                              </div>
+                                View Profile &amp; Rates
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!activeActor) return;
+                                  setDirectMessageError(null);
+                                  setDirectMessageInput("");
+                                  setChatTarget({
+                                    brandId: activeActor.id,
+                                    influencerId: creator.id,
+                                    peerName: creator.name,
+                                  });
+                                }}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                                <span>Chat</span>
+                              </button>
                             </div>
                           </div>
-
-                          {/* Transparent Starting Rate */}
-                          <div className="mt-3.5 rounded-xl border border-[#16A34A]/20 bg-[#16A34A]/5 px-3 py-2 text-xs font-semibold text-[#16A34A]">
-                            Transparent pricing: Starting from {formatINR(startingRate)}
-                          </div>
-
-                          {/* 2 Clickable Reference Video Thumbnails */}
-                          {videos.length > 0 && (
-                            <div className="mt-3.5 grid grid-cols-2 gap-2">
-                              {videos.map((vid) => (
-                                <button
-                                  key={vid.title}
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewVideo({
-                                      creatorName: creator.name,
-                                      title: vid.title,
-                                      thumbnail: vid.thumbnail,
-                                      url: vid.url,
-                                    })
-                                  }
-                                  className="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-left cursor-pointer"
-                                >
-                                  <img
-                                    src={vid.thumbnail}
-                                    alt={vid.title}
-                                    className="h-20 w-full object-cover transition group-hover:scale-105"
-                                  />
-                                  <div className="absolute inset-0 flex items-center justify-center bg-[#0F1E36]/35 transition group-hover:bg-[#0F1E36]/50">
-                                    <PlayCircle className="h-6 w-6 text-white" />
-                                  </div>
-                                  <div className="truncate bg-white px-2 py-1 text-[10px] font-semibold text-[#0F1E36]">
-                                    {vid.title}
-                                  </div>
-                                </button>
-                              ))}
-                            </div>
-                          )}
                         </div>
-
-                        <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
-                          <button
-                            type="button"
-                            onClick={() => setProfileCreator(creator)}
-                            className="flex-1 rounded-xl border border-[#0F1E36]/20 bg-white px-3 py-2 text-xs font-semibold text-[#0F1E36] shadow-xs transition hover:bg-[#F6F7F9] cursor-pointer"
-                          >
-                            View Profile &amp; Rates
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!activeActor) return;
-                              setDirectMessageError(null);
-                              setDirectMessageInput("");
-                              setChatTarget({
-                                brandId: activeActor.id,
-                                influencerId: creator.id,
-                                peerName: creator.name,
-                              });
-                            }}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            <span>Chat</span>
-                          </button>
-                        </div>
-                      </div>
+                      </ScrollReveal>
                     );
                   })}
                 </div>
@@ -957,6 +1142,7 @@ export function KaikaDashboard({
             </section>
 
             {/* Brand's Campaigns */}
+            {(!lockMode || activeNav === "campaigns" || activeNav === "discover") && (
             <section id="active-campaigns">
               <h2 className="mb-3 text-lg font-bold tracking-tight">Your Active Campaigns</h2>
               <div className="grid gap-4 md:grid-cols-2">
@@ -990,8 +1176,9 @@ export function KaikaDashboard({
                   ))}
               </div>
             </section>
+            )}
           </>
-        )}
+        ) : null}
 
         {/* CREATOR MODE: Message Requests + Open Campaigns + Creator Payout Profile */}
         {mode === "CREATOR" && activeActor?.influencerProfile && (
@@ -1112,9 +1299,12 @@ export function KaikaDashboard({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[#0F1E36]">
+                          <Link
+                            href={`/brands/${camp.brand.id}`}
+                            className="text-xs font-bold text-[#0F1E36] hover:text-[#16A34A] hover:underline"
+                          >
                             {camp.brand.name}
-                          </span>
+                          </Link>
                           {camp.brand.isVerified && (
                             <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
                           )}
@@ -1132,9 +1322,28 @@ export function KaikaDashboard({
                         </span>
                         <span className="text-slate-500">{camp.targetAudience}</span>
                       </div>
-                      <span className="rounded-md bg-[#F6F7F9] px-2 py-1 font-medium text-slate-700">
-                        {camp.deliverableType.replace("_", " ")}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-md bg-[#F6F7F9] px-2 py-1 font-medium text-slate-700">
+                          {camp.deliverableType.replace("_", " ")}
+                        </span>
+                        {activeActor && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void openMessagesThread({
+                                brandId: camp.brand.id,
+                                influencerId: activeActor.id,
+                                campaignId: camp.id,
+                                introMessage: `Hi ${camp.brand.name}, I'd love to pitch for your "${camp.title}" campaign!`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
+                            <span>Pitch in Chat</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1198,8 +1407,61 @@ export function KaikaDashboard({
           </>
         )}
 
-        {/* ADMIN MODE: Disputes & Privacy Guard Moderation */}
+        {/* ADMIN MODE: Treasury KPIs + Disputes & Privacy Guard Moderation */}
         {mode === "ADMIN" && (
+          <>
+          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="text-xs font-medium text-slate-500">Total Escrow Held</div>
+              <div className="mt-1.5 text-2xl font-bold text-[#D97706]">
+                {formatINR(
+                  data.deals
+                    .filter((d) => HELD_STATUSES.has(d.status))
+                    .reduce((sum, d) => sum + d.totalEscrowAmount, 0)
+                )}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                Protected until brand verifies
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="text-xs font-medium text-slate-500">
+                Kaika Revenue (10% Charge)
+              </div>
+              <div className="mt-1.5 text-2xl font-bold text-[#16A34A]">
+                {formatINR(
+                  data.deals
+                    .filter((d) => d.status === "RELEASED")
+                    .reduce((sum, d) => sum + d.protectionFee, 0)
+                )}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
+                From settled collaborations
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="text-xs font-medium text-slate-500">Open Disputes</div>
+              <div className="mt-1.5 text-2xl font-bold text-[#DC2626]">
+                {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                Frozen pending Admin review
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="text-xs font-medium text-slate-500">Privacy Guard Blocks</div>
+              <div className="mt-1.5 text-2xl font-bold text-[#0F1E36]">
+                {blockedMessages.length}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                Off-platform contact attempts
+              </div>
+            </div>
+          </section>
+
           <section className="grid gap-6 lg:grid-cols-2">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
               <div className="mb-4 flex items-center justify-between">
@@ -1301,9 +1563,11 @@ export function KaikaDashboard({
               </div>
             </div>
           </section>
+          </>
         )}
 
-        {/* SHARED SECTION: Active Deals & Escrow Pipeline */}
+        {/* SHARED SECTION: Active Deals & Escrow Pipeline (shown in Brand Mode only after See More) */}
+        {(!lockMode || mode !== "BRAND" || (showFullDashboard && (activeNav === "messages" || activeNav === "discover"))) && (
         <section id="deals-section">
           <div className="mb-4 flex items-center justify-between">
             <div>
@@ -1326,15 +1590,45 @@ export function KaikaDashboard({
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="text-xs font-semibold text-slate-500">
-                        {deal.brand.name} → {deal.influencer.name}
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#16A34A]">
+                        {deal.brand.brandProfile?.brandName || deal.brand.name} →{" "}
+                        {deal.influencer.name}
                       </div>
-                      <h3 className="mt-0.5 font-bold text-[#0F1E36]">{deal.campaign.title}</h3>
+                      <h3 className="mt-0.5 text-base font-bold text-[#0F1E36]">
+                        {deal.campaign.title !== deal.deliverableSummary
+                          ? deal.campaign.title
+                          : `${deal.brand.brandProfile?.brandName || deal.brand.name} Promotion`}
+                      </h3>
                     </div>
                     <StatusBadge status={deal.status} />
                   </div>
 
-                  <p className="mt-2 text-xs text-slate-600">{deal.deliverableSummary}</p>
+                  <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-[#F6F7F9] p-3 text-xs">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Brand Name
+                      </div>
+                      <div className="mt-0.5 font-semibold text-[#0F1E36]">
+                        {deal.brand.brandProfile?.brandName || deal.brand.name}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Person Name
+                      </div>
+                      <div className="mt-0.5 font-semibold text-[#0F1E36]">
+                        {deal.brand.brandProfile?.contactName || deal.brand.name}
+                      </div>
+                    </div>
+                    <div className="col-span-2 border-t border-slate-200/70 pt-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Promotion Details
+                      </div>
+                      <div className="mt-0.5 font-medium text-slate-700">
+                        {deal.deliverableSummary}
+                      </div>
+                    </div>
+                  </div>
 
                   <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-xs">
                     <div>
@@ -1342,7 +1636,7 @@ export function KaikaDashboard({
                       <div className="font-bold">{formatINR(deal.baseAmount)}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Escrow Fee (5%)</div>
+                      <div className="text-[11px] text-slate-500">Kaika Charge (10%)</div>
                       <div className="font-bold">{formatINR(deal.protectionFee)}</div>
                     </div>
                     <div>
@@ -1377,15 +1671,31 @@ export function KaikaDashboard({
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => setActiveDealId(deal.id)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
-                  >
-                    <MessageSquare className="h-3.5 w-3.5" />
-                    <span>Open Deal Room ({deal.messages.length})</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveDealId(deal.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      <span>Open Deal Room ({deal.messages.length})</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openMessagesThread({
+                          brandId: deal.brandId,
+                          influencerId: deal.influencerId,
+                          campaignId: deal.campaignId,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F1E36] transition hover:bg-slate-50 cursor-pointer"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
+                      <span>Messages</span>
+                    </button>
+                  </div>
 
                   <div className="flex items-center gap-2">
                     {mode === "BRAND" && deal.status === "NEGOTIATION" && (
@@ -1398,6 +1708,17 @@ export function KaikaDashboard({
                         Fund Escrow
                       </button>
                     )}
+                    {mode === "BRAND" &&
+                      (deal.status === "LIVE_SUBMITTED" || deal.status === "FUNDED_HELD") && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleDealStatus(deal.id, "DISPUTED")}
+                          className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
+                        >
+                          Flag Misuse
+                        </button>
+                      )}
                     {mode === "BRAND" && deal.status === "LIVE_SUBMITTED" && (
                       <button
                         type="button"
@@ -1405,15 +1726,28 @@ export function KaikaDashboard({
                         onClick={() => handleDealStatus(deal.id, "RELEASED")}
                         className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                       >
-                        Approve & Release
+                        Approve &amp; Release
                       </button>
                     )}
+                    {mode === "ADMIN" &&
+                      deal.status !== "RELEASED" &&
+                      deal.status !== "REFUNDED" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleDealStatus(deal.id, "RELEASED")}
+                          className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                        >
+                          Release Funds
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
             ))}
           </div>
         </section>
+        )}
       </main>
 
       {/* DEAL ROOM DRAWER */}

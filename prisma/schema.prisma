@@ -54,20 +54,30 @@ enum MessageRequestStatus {
   DECLINED
 }
 
+enum NegotiationStatus {
+  NEGOTIATING
+  OFFER_SENT
+  ESCROW_HELD
+  COMPLETED
+}
+
 model User {
   id                  String   @id @default(cuid())
   email               String   @unique
   role                UserRole @default(UNSET)
   name                String
   city                String
+  phone               String?
   avatarUrl           String?
   isVerified          Boolean  @default(false)
+  isProfileComplete   Boolean  @default(false)
   privacyGuardEnabled Boolean  @default(true)
   availableBalance    Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
   influencerProfile InfluencerProfile?
+  brandProfile      BrandProfile?
   campaigns         Campaign[]         @relation("BrandCampaigns")
   brandDeals        Deal[]             @relation("BrandDeals")
   influencerDeals   Deal[]             @relation("InfluencerDeals")
@@ -82,6 +92,8 @@ model InfluencerProfile {
   id                    String   @id @default(cuid())
   userId                String   @unique
   user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName           String?
+  city                  String?
   niche                 String
   languages             String[]
   followersCount        Int
@@ -99,6 +111,22 @@ model InfluencerProfile {
   panTdsDetails         String?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
+}
+
+model BrandProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contactName        String
+  brandName          String
+  industryCategory   String
+  city               String
+  brandBio           String
+  socialOrWebsiteUrl String
+  gstNumber          String?
+  walletBalance      Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 }
 
 model Campaign {
@@ -132,10 +160,12 @@ model Deal {
   baseAmount         Int
   protectionFee      Int
   totalEscrowAmount  Int
-  status             DealStatus @default(NEGOTIATION)
-  submittedPostUrl   String?
-  autoReleaseAt      DateTime?
-  createdAt          DateTime   @default(now())
+  status                   DealStatus @default(NEGOTIATION)
+  submittedPostUrl         String?
+  autoReleaseAt            DateTime?
+  hasInfluencerSeenRelease Boolean    @default(false)
+  releasedAt               DateTime?
+  createdAt                DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
 
   milestones AmbassadorMilestone[]
@@ -149,9 +179,11 @@ model AmbassadorMilestone {
   deal           Deal            @relation(fields: [dealId], references: [id], onDelete: Cascade)
   monthLabel     String
   amount         Int
-  status         MilestoneStatus @default(LOCKED_UPCOMING)
-  checklistItems Json
-  createdAt      DateTime        @default(now())
+  status                   MilestoneStatus @default(LOCKED_UPCOMING)
+  checklistItems           Json
+  hasInfluencerSeenRelease Boolean         @default(false)
+  releasedAt               DateTime?
+  createdAt                DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 }
 
@@ -193,15 +225,21 @@ model OtpCode {
 }
 
 model DirectThread {
-  id           String               @id @default(cuid())
-  brandId      String
-  brand        User                 @relation("BrandDirectThreads", fields: [brandId], references: [id], onDelete: Cascade)
-  influencerId String
-  influencer   User                 @relation("InfluencerDirectThreads", fields: [influencerId], references: [id], onDelete: Cascade)
-  status       MessageRequestStatus @default(PENDING)
-  introMessage String
-  createdAt    DateTime             @default(now())
-  updatedAt    DateTime             @updatedAt
+  id                    String               @id @default(cuid())
+  brandId               String
+  brand                 User                 @relation("BrandDirectThreads", fields: [brandId], references: [id], onDelete: Cascade)
+  influencerId          String
+  influencer            User                 @relation("InfluencerDirectThreads", fields: [influencerId], references: [id], onDelete: Cascade)
+  campaignId            String?
+  status                MessageRequestStatus @default(PENDING)
+  negotiationStatus     NegotiationStatus    @default(NEGOTIATING)
+  introMessage          String
+  lastMessageAt         DateTime             @default(now())
+  lastMessagePreview    String?
+  brandUnreadCount      Int                  @default(0)
+  influencerUnreadCount Int                  @default(0)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
 
   messages DirectMessage[]
 
