@@ -6,6 +6,7 @@ import {
   getRoleDestination,
   getSessionUser,
   SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
 } from "@/lib/auth";
 
 const referenceVideoSchema = z.object({
@@ -207,7 +208,7 @@ export async function POST(req: NextRequest) {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: SESSION_MAX_AGE_SECONDS,
     });
 
     return res;

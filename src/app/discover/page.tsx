@@ -1,9 +1,8 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { getRoleDestination, getSessionUser } from "@/lib/auth";
+import { getCurrentUser, getRoleDestination } from "@/lib/auth";
 import { loadMarketplaceData } from "@/lib/marketplace";
-import { prisma } from "@/lib/prisma";
 import { KaikaDashboard } from "@/components/KaikaDashboard";
 
 function budgetBucketFromMax(maxBudgetRaw?: string): string {
@@ -20,33 +19,23 @@ async function DiscoverLoader({
   searchParams: Promise<{ niche?: string; maxBudget?: string; welcome?: string }>;
 }) {
   await connection();
-  const [{ niche, maxBudget, welcome }, session] = await Promise.all([
+  const [{ niche, maxBudget, welcome }, currentUser] = await Promise.all([
     searchParams,
-    getSessionUser(),
+    getCurrentUser(),
   ]);
 
-  if (!session) {
+  if (!currentUser) {
     redirect("/login");
   }
-  if (session.role !== "BRAND") {
-    redirect(getRoleDestination(session.role));
+  if (currentUser.role !== "BRAND") {
+    redirect(getRoleDestination(currentUser.role));
   }
-
-  const currentUser = await prisma.user.findUnique({
-    where: { id: session.userId },
-    select: {
-      isProfileComplete: true,
-      name: true,
-      avatarUrl: true,
-      brandProfile: { select: { contactName: true, brandName: true } },
-    },
-  });
-  if (!currentUser?.isProfileComplete) {
+  if (!currentUser.isProfileComplete) {
     redirect("/onboarding/register?role=brand");
   }
 
   const displayName =
-    currentUser.brandProfile?.contactName || currentUser.name || session.name;
+    currentUser.brandProfile?.contactName || currentUser.name;
 
   const initialData = await loadMarketplaceData();
   return (
@@ -54,7 +43,7 @@ async function DiscoverLoader({
       initialData={initialData}
       initialMode="BRAND"
       lockMode={true}
-      signedInUserId={session.userId}
+      signedInUserId={currentUser.id}
       signedInUserName={displayName}
       signedInUserAvatarUrl={currentUser.avatarUrl}
       isFirstVisit={welcome === "1"}

@@ -4,6 +4,7 @@ import {
   createSessionToken,
   getRoleDestination,
   SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
 } from "@/lib/auth";
 
 export async function GET(req: NextRequest) {
@@ -88,7 +89,7 @@ export async function GET(req: NextRequest) {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: SESSION_MAX_AGE_SECONDS,
     });
     return res;
   } catch (error) {

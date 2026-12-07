@@ -1,7 +1,9 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
+import { prisma } from "@/lib/prisma";
 
 export const SESSION_COOKIE_NAME = "kaika_session";
+export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
 export interface SessionPayload {
   userId: string;
@@ -32,7 +34,7 @@ function base64UrlDecode(input: string): string {
 export function createSessionToken(payload: Omit<SessionPayload, "exp">): string {
   const fullPayload: SessionPayload = {
     ...payload,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    exp: Date.now() + SESSION_MAX_AGE_SECONDS * 1000,
   };
   const encoded = base64UrlEncode(JSON.stringify(fullPayload));
   const sig = crypto
@@ -69,6 +71,19 @@ export async function getSessionUser(): Promise<SessionPayload | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   return verifySessionToken(token);
+}
+
+export async function getCurrentUser() {
+  const session = await getSessionUser();
+  if (!session) return null;
+
+  return prisma.user.findUnique({
+    where: { id: session.userId },
+    include: {
+      influencerProfile: true,
+      brandProfile: true,
+    },
+  });
 }
 
 export function getRoleDestination(role: string): string {

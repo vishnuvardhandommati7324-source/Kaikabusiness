@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { getRoleDestination, getSessionUser } from "@/lib/auth";
+import { getCurrentUser, getRoleDestination } from "@/lib/auth";
 import { loadMarketplaceData } from "@/lib/marketplace";
 import { prisma } from "@/lib/prisma";
 import { CreatorDashboardWrapper } from "@/components/creator/CreatorDashboardWrapper";
@@ -12,38 +12,28 @@ async function CreatorDashboardLoader({
   searchParams: Promise<{ welcome?: string }>;
 }) {
   await connection();
-  const [{ welcome }, session] = await Promise.all([
+  const [{ welcome }, currentUser] = await Promise.all([
     searchParams,
-    getSessionUser(),
+    getCurrentUser(),
   ]);
-  if (!session) {
+  if (!currentUser) {
     redirect("/login");
   }
-  if (session.role !== "INFLUENCER") {
-    redirect(getRoleDestination(session.role));
+  if (currentUser.role !== "INFLUENCER") {
+    redirect(getRoleDestination(currentUser.role));
   }
-
-  const currentUser = await prisma.user.findUnique({
-    where: { id: session.userId },
-    select: {
-      isProfileComplete: true,
-      name: true,
-      avatarUrl: true,
-      influencerProfile: { select: { displayName: true } },
-    },
-  });
-  if (!currentUser?.isProfileComplete) {
+  if (!currentUser.isProfileComplete) {
     redirect("/onboarding/register?role=influencer");
   }
 
   const displayName =
-    currentUser.influencerProfile?.displayName || currentUser.name || session.name;
+    currentUser.influencerProfile?.displayName || currentUser.name;
 
   const [initialData, unseenDeals, unseenMilestones] = await Promise.all([
     loadMarketplaceData(),
     prisma.deal.findMany({
       where: {
-        influencerId: session.userId,
+        influencerId: currentUser.id,
         status: "RELEASED",
         hasInfluencerSeenRelease: false,
       },
@@ -56,7 +46,7 @@ async function CreatorDashboardLoader({
       where: {
         status: "PAID_RELEASED",
         hasInfluencerSeenRelease: false,
-        deal: { influencerId: session.userId },
+        deal: { influencerId: currentUser.id },
       },
       include: {
         deal: {
@@ -80,7 +70,7 @@ async function CreatorDashboardLoader({
   return (
     <CreatorDashboardWrapper
       initialData={initialData}
-      signedInUserId={session.userId}
+      signedInUserId={currentUser.id}
       signedInUserName={displayName}
       signedInUserAvatarUrl={currentUser.avatarUrl}
       isFirstVisit={welcome === "1"}
