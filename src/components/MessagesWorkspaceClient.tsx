@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Lock,
   MessageSquare,
@@ -18,6 +19,11 @@ import {
 } from "lucide-react";
 import { formatINR } from "@/lib/format";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import {
+  playMessageReceivedSound,
+  playMessageSentSound,
+} from "@/lib/soundEffects";
+import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
 
 export interface DmThreadItem {
   id: string;
@@ -54,6 +60,11 @@ export interface DmThreadItem {
       followersCount: number;
       avgReach: number;
       rating: number;
+      storyRate?: number;
+      reelRate?: number;
+      ambassadorMonthlyRate?: number;
+      instagramHandle?: string | null;
+      languages?: string[];
     } | null;
   };
   messages: Array<{
@@ -82,6 +93,7 @@ interface MessagesWorkspaceProps {
   currentUserId: string;
   currentUserRole: string;
   initialThreadId?: string;
+  initialDraftMessage?: string;
 }
 
 function getNegotiationPill(status: DmThreadItem["negotiationStatus"]) {
@@ -102,6 +114,7 @@ export function MessagesWorkspaceClient({
   currentUserId,
   currentUserRole,
   initialThreadId,
+  initialDraftMessage = "",
 }: MessagesWorkspaceProps) {
   const router = useRouter();
   const [threads, setThreads] = useState<DmThreadItem[]>(initialThreads);
@@ -112,15 +125,67 @@ export function MessagesWorkspaceClient({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [filterTab, setFilterTab] = useState<"ALL" | "NEGOTIATING" | "ESCROW">("ALL");
-  const [chatInput, setChatInput] = useState("");
+  const [chatInput, setChatInput] = useState(initialDraftMessage);
   const [livePostUrl, setLivePostUrl] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showInfluencerProfileModal, setShowInfluencerProfileModal] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const knownMessageIdsRef = useRef<Set<string>>(
+    new Set(initialThreads.flatMap((t) => t.messages.map((m) => m.id)))
+  );
 
   const selectedThread = useMemo(
     () => threads.find((t) => t.id === selectedThreadId) ?? null,
     [threads, selectedThreadId]
   );
+
+  const prevThreadIdRef = useRef<string | null>(selectedThreadId);
+  const prevMsgCountRef = useRef<number>(selectedThread?.messages.length ?? 0);
+
+  function scrollToBottom(behavior: ScrollBehavior = "smooth") {
+    messagesEndRef.current?.scrollIntoView({ behavior, block: "end" });
+  }
+
+  function handleMessagesScroll() {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollToBottom(distanceFromBottom > 120);
+  }
+
+  useEffect(() => {
+    const currentCount = selectedThread?.messages.length ?? 0;
+    const threadChanged = prevThreadIdRef.current !== selectedThreadId;
+    const countIncreased = currentCount > prevMsgCountRef.current;
+
+    prevThreadIdRef.current = selectedThreadId;
+    prevMsgCountRef.current = currentCount;
+
+    if (threadChanged) {
+      const raf = requestAnimationFrame(() => {
+        scrollToBottom("auto");
+        setShowScrollToBottom(false);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+
+    if (countIncreased) {
+      const el = messagesContainerRef.current;
+      const distanceFromBottom = el
+        ? el.scrollHeight - el.scrollTop - el.clientHeight
+        : 0;
+      const lastMsg = selectedThread?.messages[currentCount - 1];
+      if (lastMsg?.senderId === currentUserId || distanceFromBottom < 220) {
+        const raf = requestAnimationFrame(() => {
+          scrollToBottom("smooth");
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    }
+  }, [selectedThreadId, selectedThread?.messages, currentUserId]);
 
   // Mark thread as read whenever opened
   useEffect(() => {
@@ -150,9 +215,35 @@ export function MessagesWorkspaceClient({
     const res = await fetch("/api/messages/threads", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
-      setThreads(data.threads ?? []);
+      const nextThreads = (data.threads ?? []) as DmThreadItem[];
+      let hasNewIncoming = false;
+      for (const t of nextThreads) {
+        for (const m of t.messages) {
+          if (!knownMessageIdsRef.current.has(m.id)) {
+            knownMessageIdsRef.current.add(m.id);
+            if (m.senderId !== currentUserId) {
+              hasNewIncoming = true;
+            }
+          }
+        }
+      }
+      if (hasNewIncoming) {
+        playMessageReceivedSound();
+      }
+      setThreads(nextThreads);
     }
   }
+
+  // Poll for incoming messages to play received chime & stay live
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshThreads();
+      }
+    }, 4000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUserId]);
 
   const visibleThreads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -200,9 +291,21 @@ export function MessagesWorkspaceClient({
     };
   }
 
-  async function handleSendMessage(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedThread || !chatInput.trim()) return;
+  async function sendMessageText(text: string): Promise<boolean> {
+    if (!selectedThread || !text.trim()) return false;
+    const recentMine = selectedThread.messages
+      .filter((m) => m.senderId === currentUserId && !m.isBlocked)
+      .slice(-5)
+      .map((m) => m.content);
+    const localBlockReason = detectOffPlatformContactWithHistory(
+      text.trim(),
+      recentMine
+    );
+    if (localBlockReason) {
+      setErrorMsg(localBlockReason);
+      return false;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -213,18 +316,44 @@ export function MessagesWorkspaceClient({
           brandId: selectedThread.brandId,
           influencerId: selectedThread.influencerId,
           senderId: currentUserId,
-          content: chatInput,
+          content: text.trim(),
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || "Could not send message.");
-        return;
+        return false;
       }
-      setChatInput("");
-      await refreshThreads();
+      if (data.message?.id) {
+        knownMessageIdsRef.current.add(data.message.id);
+      }
+      playMessageSentSound();
+      return true;
+    } catch {
+      setErrorMsg("Network error while sending message.");
+      return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!chatInput.trim()) return;
+    const ok = await sendMessageText(chatInput);
+    if (ok) {
+      setChatInput("");
+      await refreshThreads();
+    }
+  }
+
+  async function handleBrandInterestedReply() {
+    const ok = await sendMessageText(
+      "Yes, I'm interested! Let's review your profile and discuss deliverables."
+    );
+    if (ok) {
+      await refreshThreads();
+      setShowInfluencerProfileModal(true);
     }
   }
 
@@ -322,11 +451,10 @@ export function MessagesWorkspaceClient({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterTab(tab.id)}
-                  className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${
-                    filterTab === tab.id
-                      ? "bg-[#0F1E36] text-white"
-                      : "bg-[#F6F7F9] text-slate-600 hover:bg-slate-200"
-                  }`}
+                  className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${filterTab === tab.id
+                    ? "bg-[#0F1E36] text-white"
+                    : "bg-[#F6F7F9] text-slate-600 hover:bg-slate-200"
+                    }`}
                 >
                   {tab.label}
                 </button>
@@ -351,11 +479,12 @@ export function MessagesWorkspaceClient({
                     type="button"
                     onClick={() => {
                       setErrorMsg(null);
+                      setShowInfluencerProfileModal(false);
+                      setChatInput("");
                       setSelectedThreadId(thread.id);
                     }}
-                    className={`flex w-full items-start gap-3 p-4 text-left transition cursor-pointer ${
-                      active ? "bg-[#0F1E36]/5" : "hover:bg-[#F6F7F9]"
-                    }`}
+                    className={`flex w-full items-start gap-3 p-4 text-left transition cursor-pointer ${active ? "bg-[#0F1E36]/5" : "hover:bg-[#F6F7F9]"
+                      }`}
                   >
                     {info.avatarUrl ? (
                       <img
@@ -481,8 +610,13 @@ export function MessagesWorkspaceClient({
               )}
 
               {/* Messages Feed */}
-              <div className="flex-1 overflow-y-auto p-5 space-y-3">
-                {selectedThread.messages.map((msg) => {
+              <div className="relative flex-1 overflow-hidden flex flex-col">
+                <div
+                  ref={messagesContainerRef}
+                  onScroll={handleMessagesScroll}
+                  className="flex-1 overflow-y-auto p-5 space-y-3"
+                >
+                  {selectedThread.messages.map((msg) => {
                   const isMine = msg.senderId === currentUserId;
                   return (
                     <div
@@ -490,13 +624,12 @@ export function MessagesWorkspaceClient({
                       className={`flex ${isMine ? "justify-end" : "justify-start"}`}
                     >
                       <div
-                        className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs shadow-xs ${
-                          msg.isBlocked
-                            ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
-                            : isMine
-                              ? "bg-[#0F1E36] text-white"
-                              : "border border-slate-200 bg-white text-[#0F1E36]"
-                        }`}
+                        className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs shadow-xs ${msg.isBlocked
+                          ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
+                          : isMine
+                            ? "bg-[#0F1E36] text-white"
+                            : "border border-slate-200 bg-white text-[#0F1E36]"
+                          }`}
                       >
                         {msg.isBlocked ? (
                           <div>
@@ -519,6 +652,20 @@ export function MessagesWorkspaceClient({
                     </div>
                   );
                 })}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom("smooth")}
+                    aria-label="Scroll to latest messages"
+                    title="Scroll to latest messages"
+                    className="absolute bottom-4 right-5 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-[#0F1E36] shadow-lg transition hover:scale-105 cursor-pointer"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
               {/* Message Request Actions OR Chat Input */}
@@ -530,7 +677,7 @@ export function MessagesWorkspaceClient({
                 )}
 
                 {selectedThread.status === "PENDING" &&
-                currentUserId === selectedThread.influencerId ? (
+                  currentUserId === selectedThread.influencerId ? (
                   <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] p-3 text-xs">
                     <span className="font-semibold text-[#0F1E36]">
                       Accept this message request to chat freely?
@@ -563,23 +710,93 @@ export function MessagesWorkspaceClient({
                     This message request was declined.
                   </div>
                 ) : (
-                  <form onSubmit={handleSendMessage} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="Write a message (off-platform contact info is blocked)..."
-                      className="flex-1 rounded-xl border border-slate-300 bg-[#F6F7F9] px-3.5 py-2.5 text-xs outline-none focus:border-[#16A34A] focus:bg-white"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy || !chatInput.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>Send</span>
-                    </button>
-                  </form>
+                  <div className="space-y-2.5">
+                    {currentUserRole === "BRAND" &&
+                      selectedThread.messages.some(
+                        (m) => m.senderId === selectedThread.influencerId
+                      ) &&
+                      !selectedThread.messages.some(
+                        (m) => m.senderId === selectedThread.brandId
+                      ) && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                          <span className="text-[11px] font-semibold text-[#0F1E36]">
+                            Quick Reply:
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBrandInterestedReply()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>Yes, I&apos;m interested!</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setChatInput(
+                                "Thanks for pitching! Could you share your availability for this week?"
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F1E36] hover:bg-slate-50 cursor-pointer"
+                          >
+                            Ask availability
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setChatInput(
+                                "Thank you for reaching out! We'll keep your profile in mind for upcoming campaigns."
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Not this time
+                          </button>
+                        </div>
+                      )}
+                    <form onSubmit={handleSendMessage} className="space-y-2">
+                      {initialDraftMessage && chatInput === initialDraftMessage && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span className="font-semibold text-[#16A34A]">
+                            Default Pitch Draft loaded — edit if needed and click Send
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setChatInput("")}
+                            className="font-semibold text-slate-500 hover:text-[#DC2626] cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex items-end gap-2">
+                        <textarea
+                          rows={2}
+                          value={chatInput}
+                          onChange={(e) => setChatInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              void handleSendMessage(e as unknown as React.FormEvent);
+                            }
+                          }}
+                          placeholder="Write a message..."
+                          className="flex-1 resize-none rounded-xl border border-slate-300 bg-[#F6F7F9] px-3.5 py-2.5 text-xs outline-none focus:border-[#16A34A] focus:bg-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy || !chatInput.trim()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>Send</span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 )}
               </div>
             </>
@@ -631,11 +848,10 @@ export function MessagesWorkspaceClient({
                       return (
                         <div
                           key={step.key}
-                          className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                            active
-                              ? "bg-[#16A34A]/10 font-bold text-[#16A34A]"
-                              : "text-slate-500"
-                          }`}
+                          className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 ${active
+                            ? "bg-[#16A34A]/10 font-bold text-[#16A34A]"
+                            : "text-slate-500"
+                            }`}
                         >
                           <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                           <span>{step.label}</span>
@@ -704,6 +920,127 @@ export function MessagesWorkspaceClient({
           )}
         </aside>
       </div>
+
+      {/* Influencer Profile Preview Modal (shown when Brand clicks "Yes, I'm interested!") */}
+      {showInfluencerProfileModal && selectedThread && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1E36]/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {selectedThread.influencer.avatarUrl ? (
+                  <img
+                    src={selectedThread.influencer.avatarUrl}
+                    alt={selectedThread.influencer.name}
+                    className="h-14 w-14 rounded-full border-2 border-[#16A34A] object-cover"
+                  />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#0F1E36] text-base font-bold text-white">
+                    {selectedThread.influencer.name.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-base font-bold text-[#0F1E36]">
+                      {selectedThread.influencer.influencerProfile?.displayName ||
+                        selectedThread.influencer.name}
+                    </h3>
+                    {selectedThread.influencer.isVerified && (
+                      <CheckCircle2 className="h-4 w-4 text-[#16A34A]" />
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {selectedThread.influencer.influencerProfile?.niche || "Creator"} •{" "}
+                    {selectedThread.influencer.city}
+                  </p>
+                  {selectedThread.influencer.influencerProfile?.instagramHandle && (
+                    <p className="text-[11px] font-semibold text-[#16A34A]">
+                      {selectedThread.influencer.influencerProfile.instagramHandle}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInfluencerProfileModal(false)}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-[#F6F7F9] p-3 text-center text-xs">
+              <div>
+                <div className="text-[10px] font-semibold uppercase text-slate-400">
+                  Followers
+                </div>
+                <div className="mt-0.5 font-bold text-[#0F1E36]">
+                  {(
+                    selectedThread.influencer.influencerProfile?.followersCount ?? 0
+                  ).toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase text-slate-400">
+                  Avg Reach
+                </div>
+                <div className="mt-0.5 font-bold text-[#0F1E36]">
+                  {(
+                    selectedThread.influencer.influencerProfile?.avgReach ?? 0
+                  ).toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase text-slate-400">
+                  Rating
+                </div>
+                <div className="mt-0.5 font-bold text-[#16A34A]">
+                  ★ {selectedThread.influencer.influencerProfile?.rating ?? 5.0}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div className="rounded-xl border border-slate-200 p-2.5 text-center">
+                <div className="text-[10px] text-slate-500">Story Rate</div>
+                <div className="font-bold text-[#0F1E36]">
+                  {formatINR(selectedThread.influencer.influencerProfile?.storyRate ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-2.5 text-center">
+                <div className="text-[10px] text-slate-500">Reel Rate</div>
+                <div className="font-bold text-[#0F1E36]">
+                  {formatINR(selectedThread.influencer.influencerProfile?.reelRate ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-2.5 text-center">
+                <div className="text-[10px] text-slate-500">Ambassador</div>
+                <div className="font-bold text-[#0F1E36]">
+                  {formatINR(
+                    selectedThread.influencer.influencerProfile?.ambassadorMonthlyRate ?? 0
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInfluencerProfileModal(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Back to Chat
+              </button>
+              <Link
+                href={`/influencers/${selectedThread.influencer.id}`}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D]"
+              >
+                <span>Open Full Profile</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

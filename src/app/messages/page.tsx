@@ -11,10 +11,10 @@ import {
 async function MessagesLoader({
   searchParams,
 }: {
-  searchParams: Promise<{ threadId?: string }>;
+  searchParams: Promise<{ threadId?: string; campaignId?: string }>;
 }) {
   await connection();
-  const [{ threadId }, session] = await Promise.all([
+  const [{ threadId, campaignId }, session] = await Promise.all([
     searchParams,
     getSessionUser(),
   ]);
@@ -23,7 +23,7 @@ async function MessagesLoader({
     redirect("/login");
   }
 
-  const [threads, deals] = await Promise.all([
+  const [threads, deals, currentUser, targetCampaign] = await Promise.all([
     prisma.directThread.findMany({
       where: {
         OR: [{ brandId: session.userId }, { influencerId: session.userId }],
@@ -59,6 +59,11 @@ async function MessagesLoader({
                 followersCount: true,
                 avgReach: true,
                 rating: true,
+                storyRate: true,
+                reelRate: true,
+                ambassadorMonthlyRate: true,
+                instagramHandle: true,
+                languages: true,
               },
             },
           },
@@ -83,7 +88,72 @@ async function MessagesLoader({
       },
       orderBy: { updatedAt: "desc" },
     }),
+    session.role === "INFLUENCER"
+      ? prisma.user.findUnique({
+        where: { id: session.userId },
+        select: {
+          name: true,
+          city: true,
+          influencerProfile: {
+            select: {
+              displayName: true,
+              city: true,
+              niche: true,
+              followersCount: true,
+              storyRate: true,
+              reelRate: true,
+              defaultPitchEnabled: true,
+              defaultPitchMessage: true,
+            },
+          },
+        },
+      })
+      : Promise.resolve(null),
+    campaignId
+      ? prisma.campaign.findUnique({
+        where: { id: campaignId },
+        select: {
+          id: true,
+          title: true,
+          deliverableType: true,
+          brand: { select: { name: true, brandProfile: { select: { brandName: true } } } },
+        },
+      })
+      : Promise.resolve(null),
   ]);
+
+  const targetThread = threadId
+    ? threads.find((t) => t.id === threadId)
+    : undefined;
+  const hasAlreadyMessagedInThread = Boolean(
+    targetThread?.messages.some((m) => m.senderId === session.userId)
+  );
+
+  let initialDraftMessage = "";
+  if (
+    session.role === "INFLUENCER" &&
+    campaignId &&
+    !hasAlreadyMessagedInThread &&
+    currentUser?.influencerProfile?.defaultPitchEnabled !== false
+  ) {
+    const prof = currentUser?.influencerProfile;
+    const savedCustom = prof?.defaultPitchMessage?.trim();
+    if (savedCustom) {
+      initialDraftMessage = savedCustom;
+    } else if (prof) {
+      const creatorName = prof.displayName || currentUser?.name || session.name;
+      const creatorCity = prof.city || currentUser?.city || "India";
+      const brandName =
+        targetCampaign?.brand?.brandProfile?.brandName ||
+        targetCampaign?.brand?.name ||
+        "there";
+      const campaignTitle = targetCampaign?.title || "your upcoming campaign";
+      const deliverable = (targetCampaign?.deliverableType || "REEL")
+        .replace(/_/g, " ")
+        .toLowerCase();
+      initialDraftMessage = `Hi ${brandName}! I am ${creatorName}, a ${prof.niche} creator from ${creatorCity}. I can promote "${campaignTitle}" with a ${deliverable} — my charges are ₹${prof.reelRate.toLocaleString("en-IN")} for a Reel and ₹${prof.storyRate.toLocaleString("en-IN")} for a Story. Let me know if you'd like to collaborate!`;
+    }
+  }
 
   const enriched: DmThreadItem[] = JSON.parse(
     JSON.stringify(
@@ -103,10 +173,12 @@ async function MessagesLoader({
 
   return (
     <MessagesWorkspaceClient
+      key={`${threadId ?? "default"}-${campaignId ?? "none"}`}
       initialThreads={enriched}
       currentUserId={session.userId}
       currentUserRole={session.role}
       initialThreadId={threadId}
+      initialDraftMessage={initialDraftMessage}
     />
   );
 }
@@ -114,7 +186,7 @@ async function MessagesLoader({
 export default function MessagesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ threadId?: string }>;
+  searchParams: Promise<{ threadId?: string; campaignId?: string }>;
 }) {
   return (
     <Suspense

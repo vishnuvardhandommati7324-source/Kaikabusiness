@@ -47,8 +47,8 @@ export function ModalDrawer({
         onClick={(e) => e.stopPropagation()}
         className={
           isDrawer
-            ? "relative flex h-full w-full max-w-xl flex-col bg-white shadow-2xl border-l border-slate-200"
-            : "relative m-auto flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            ? "kaika-theme-surface relative flex h-full w-full max-w-xl flex-col bg-white shadow-2xl border-l border-slate-200"
+            : "kaika-theme-surface relative m-auto flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
         }
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-[#0F1E36] px-6 py-4 text-white">

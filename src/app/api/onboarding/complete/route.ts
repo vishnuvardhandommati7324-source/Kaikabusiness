@@ -34,6 +34,8 @@ const influencerPayloadSchema = z.object({
     .min(500, "Ambassador monthly rate must be at least ₹500"),
   referenceVideos: z.array(referenceVideoSchema).max(3).default([]),
   upiId: z.string().trim().optional(),
+  defaultPitchEnabled: z.boolean().default(true),
+  defaultPitchMessage: z.string().trim().max(1000).optional(),
 });
 
 const brandPayloadSchema = z.object({
@@ -127,6 +129,8 @@ export async function POST(req: NextRequest) {
             ambassadorMonthlyRate: data.ambassadorMonthlyRate,
             referenceVideos: videosWithThumbnails,
             upiId: data.upiId || null,
+            defaultPitchEnabled: data.defaultPitchEnabled,
+            defaultPitchMessage: data.defaultPitchMessage || null,
           },
           update: {
             displayName: data.displayName,
@@ -142,6 +146,8 @@ export async function POST(req: NextRequest) {
             ambassadorMonthlyRate: data.ambassadorMonthlyRate,
             referenceVideos: videosWithThumbnails,
             upiId: data.upiId || null,
+            defaultPitchEnabled: data.defaultPitchEnabled,
+            defaultPitchMessage: data.defaultPitchMessage || null,
           },
         }),
       ]);

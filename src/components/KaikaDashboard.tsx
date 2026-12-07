@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -28,6 +28,10 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { ScrollReveal } from "@/components/ui/ScrollReveal";
 import { BrandSpotlightFlow } from "@/components/BrandSpotlightFlow";
+import {
+  playMessageReceivedSound,
+  playMessageSentSound,
+} from "@/lib/soundEffects";
 
 export interface MarketplaceUser {
   id: string;
@@ -282,17 +286,62 @@ export function KaikaDashboard({
     }, 0);
   }, [activeActor, data.directThreads, mode]);
 
+  const [liveUnreadCount, setLiveUnreadCount] = useState(unreadMessagesCount);
+  const prevUnreadRef = useRef(unreadMessagesCount);
+
+  useEffect(() => {
+    if (mode !== "BRAND" && mode !== "CREATOR") return;
+    let cancelled = false;
+
+    const syncUnread = async () => {
+      try {
+        const res = await fetch("/api/messages/threads", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { totalUnread?: number };
+        if (!cancelled && typeof json.totalUnread === "number") {
+          if (json.totalUnread > prevUnreadRef.current) {
+            playMessageReceivedSound();
+          }
+          prevUnreadRef.current = json.totalUnread;
+          setLiveUnreadCount(json.totalUnread);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    void syncUnread();
+    const poll = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncUnread();
+      }
+    }, 6000);
+    const handleFocus = () => {
+      void syncUnread();
+    };
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("pageshow", handleFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(poll);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pageshow", handleFocus);
+    };
+  }, [mode]);
+
   const openMessagesThread = async (payload: {
     brandId: string;
     influencerId: string;
     campaignId?: string | null;
     introMessage?: string;
+    skipAutoSend?: boolean;
   }) => {
     const existing = data.directThreads.find(
       (t) => t.brandId === payload.brandId && t.influencerId === payload.influencerId
     );
-    if (existing && !payload.introMessage) {
+    if (existing && !payload.introMessage && !payload.campaignId) {
       router.push(`/messages?threadId=${encodeURIComponent(existing.id)}`);
+      router.refresh();
       return;
     }
     try {
@@ -304,6 +353,7 @@ export function KaikaDashboard({
       const json = (await res.json()) as { ok?: boolean; redirectTo?: string };
       if (json.redirectTo) {
         router.push(json.redirectTo);
+        router.refresh();
       }
     } catch (err) {
       console.error("Failed to open messages thread", err);
@@ -358,11 +408,11 @@ export function KaikaDashboard({
 
   const hasActiveFilter = Boolean(
     searchQuery.trim() ||
-      nicheFilter !== "ALL" ||
-      locationFilter !== "ALL" ||
-      languageFilter !== "ALL" ||
-      followersFilter !== "ALL" ||
-      budgetFilter !== "ALL"
+    nicheFilter !== "ALL" ||
+    locationFilter !== "ALL" ||
+    languageFilter !== "ALL" ||
+    followersFilter !== "ALL" ||
+    budgetFilter !== "ALL"
   );
 
   const featuredTopThree = useMemo(() => {
@@ -484,6 +534,7 @@ export function KaikaDashboard({
         setDirectMessageError(json.error || "Could not send message.");
         return;
       }
+      playMessageSentSound();
       setDirectMessageInput("");
       await refreshMarketplace();
     } finally {
@@ -542,6 +593,7 @@ export function KaikaDashboard({
         }),
       });
       if (res.ok) {
+        playMessageSentSound();
         setChatInput("");
         await refreshMarketplace();
       }
@@ -595,7 +647,7 @@ export function KaikaDashboard({
   }
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] text-[#0F1E36]">
+    <div className="kaika-theme-surface min-h-screen bg-[#F6F7F9] text-[#0F1E36] transition-colors duration-200">
       <TopNavbar
         mode={mode}
         onModeChange={lockMode ? () => { } : setMode}
@@ -627,111 +679,111 @@ export function KaikaDashboard({
 
       {/* Hero Banner in Deep Navy (#0F1E36) - hidden in initial Top 3 Spotlight view */}
       {!(mode === "BRAND" && !showFullDashboard) && (
-      <section className="bg-[#0F1E36] text-white border-b border-white/10">
-        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full border border-[#16A34A]/40 bg-[#16A34A]/15 px-3 py-1 text-xs font-semibold text-emerald-300">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Escrow-Protected • 72h Auto-Release • Privacy Guard Active</span>
-              </div>
-              <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
-                {mode === "BRAND" &&
-                  `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
-                {mode === "CREATOR" &&
-                  `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
-                {mode === "ADMIN" && "Kaika Trust, Escrow & Dispute Resolution Desk"}
-              </h1>
-              <p className="mt-1.5 text-sm text-slate-300">
-                {mode === "BRAND" &&
-                  "Discover verified Indian creators, fund milestone escrow in ₹, and review live deliverables with zero off-platform leakage."}
-                {mode === "CREATOR" &&
-                  "Browse funded brand briefs, track 72-hour auto-release timers, and manage TDS-compliant UPI/bank payouts."}
-                {mode === "ADMIN" &&
-                  "Audit Privacy Guard blocked messages, inspect timestamped creator evidence, and settle escrowed funds fairly."}
-              </p>
-            </div>
-
-            {/* Persona / Role Status */}
-            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-white/5 p-3">
-              {lockMode ? (
-                <div className="flex flex-wrap items-center gap-3 px-2 text-xs text-slate-200">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
-                    <span>
-                      {mode === "BRAND"
-                        ? `Brand Portal • ${signedInUserName ?? activeActor?.name}`
-                        : mode === "CREATOR"
-                          ? `Creator Studio • ${signedInUserName ?? activeActor?.name}`
-                          : `Admin Desk • ${signedInUserName ?? activeActor?.name}`}
-                    </span>
-                  </div>
-                  {mode === "BRAND" && showFullDashboard && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowFullDashboard(false);
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 cursor-pointer"
-                    >
-                      ← Top 3 Spotlight
-                    </button>
-                  )}
+        <section className="bg-[#0F1E36] text-white border-b border-white/10">
+          <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+            <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+              <div className="max-w-2xl">
+                <div className="inline-flex items-center gap-2 rounded-full border border-[#16A34A]/40 bg-[#16A34A]/15 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Escrow-Protected • 72h Auto-Release • Privacy Guard Active</span>
                 </div>
-              ) : (
-                <>
-                  {mode === "BRAND" && (
-                    <>
-                      <span className="text-xs font-medium text-slate-300 mr-1">Active Brand:</span>
-                      {brands.map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => setSelectedBrandId(b.id)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${b.id === activeActor?.id
-                            ? "bg-[#16A34A] text-white"
-                            : "bg-white/10 text-slate-200 hover:bg-white/20"
-                            }`}
-                        >
-                          {b.name}
-                        </button>
-                      ))}
-                    </>
-                  )}
-                  {mode === "CREATOR" && (
-                    <>
-                      <span className="text-xs font-medium text-slate-300 mr-1">Active Creator:</span>
-                      {creators.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => setSelectedCreatorId(c.id)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${c.id === activeActor?.id
-                            ? "bg-[#16A34A] text-white"
-                            : "bg-white/10 text-slate-200 hover:bg-white/20"
-                            }`}
-                        >
-                          {c.name}
-                        </button>
-                      ))}
-                    </>
-                  )}
-                  {mode === "ADMIN" && (
-                    <div className="flex items-center gap-2 px-2 text-xs text-slate-200">
-                      <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+                <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
+                  {mode === "BRAND" &&
+                    `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
+                  {mode === "CREATOR" &&
+                    `${isFirstVisit ? "Welcome" : "Welcome back"}, ${signedInUserName ?? activeActor?.name}`}
+                  {mode === "ADMIN" && "Kaika Trust, Escrow & Dispute Resolution Desk"}
+                </h1>
+                <p className="mt-1.5 text-sm text-slate-300">
+                  {mode === "BRAND" &&
+                    "Discover verified Indian creators, fund milestone escrow in ₹, and review live deliverables with zero off-platform leakage."}
+                  {mode === "CREATOR" &&
+                    "Browse funded brand briefs, track 72-hour auto-release timers, and manage TDS-compliant UPI/bank payouts."}
+                  {mode === "ADMIN" &&
+                    "Audit Privacy Guard blocked messages, inspect timestamped creator evidence, and settle escrowed funds fairly."}
+                </p>
+              </div>
+
+              {/* Persona / Role Status */}
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-white/5 p-3">
+                {lockMode ? (
+                  <div className="flex flex-wrap items-center gap-3 px-2 text-xs text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
                       <span>
-                        {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length} Open Disputes •{" "}
-                        {blockedMessages.length} Privacy Guard Blocks
+                        {mode === "BRAND"
+                          ? `Brand Portal • ${signedInUserName ?? activeActor?.name}`
+                          : mode === "CREATOR"
+                            ? `Creator Studio • ${signedInUserName ?? activeActor?.name}`
+                            : `Admin Desk • ${signedInUserName ?? activeActor?.name}`}
                       </span>
                     </div>
-                  )}
-                </>
-              )}
+                    {mode === "BRAND" && showFullDashboard && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFullDashboard(false);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 cursor-pointer"
+                      >
+                        ← Top 3 Spotlight
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {mode === "BRAND" && (
+                      <>
+                        <span className="text-xs font-medium text-slate-300 mr-1">Active Brand:</span>
+                        {brands.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => setSelectedBrandId(b.id)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${b.id === activeActor?.id
+                              ? "bg-[#16A34A] text-white"
+                              : "bg-white/10 text-slate-200 hover:bg-white/20"
+                              }`}
+                          >
+                            {b.name}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    {mode === "CREATOR" && (
+                      <>
+                        <span className="text-xs font-medium text-slate-300 mr-1">Active Creator:</span>
+                        {creators.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSelectedCreatorId(c.id)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${c.id === activeActor?.id
+                              ? "bg-[#16A34A] text-white"
+                              : "bg-white/10 text-slate-200 hover:bg-white/20"
+                              }`}
+                          >
+                            {c.name}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    {mode === "ADMIN" && (
+                      <div className="flex items-center gap-2 px-2 text-xs text-slate-200">
+                        <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+                        <span>
+                          {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length} Open Disputes •{" "}
+                          {blockedMessages.length} Privacy Guard Blocks
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
       )}
 
       <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
@@ -1143,610 +1195,611 @@ export function KaikaDashboard({
 
             {/* Brand's Campaigns */}
             {(!lockMode || activeNav === "campaigns" || activeNav === "discover") && (
-            <section id="active-campaigns">
-              <h2 className="mb-3 text-lg font-bold tracking-tight">Your Active Campaigns</h2>
-              <div className="grid gap-4 md:grid-cols-2">
-                {data.campaigns
-                  .filter((c) => c.brandId === activeActor?.id)
-                  .map((camp) => (
+              <section id="active-campaigns">
+                <h2 className="mb-3 text-lg font-bold tracking-tight">Your Active Campaigns</h2>
+                <div className="grid gap-4 md:grid-cols-2">
+                  {data.campaigns
+                    .filter((c) => c.brandId === activeActor?.id)
+                    .map((camp) => (
+                      <div
+                        key={camp.id}
+                        className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                              {camp.deliverableType.replace("_", " ")} • {camp.niche}
+                            </span>
+                            <h3 className="mt-0.5 font-bold text-[#0F1E36]">{camp.title}</h3>
+                          </div>
+                          <StatusBadge status={camp.status} />
+                        </div>
+                        <p className="mt-2 text-xs text-slate-600 line-clamp-2">{camp.description}</p>
+                        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+                          <span className="font-semibold text-[#0F1E36]">
+                            Max Budget: {formatINR(camp.maxBudget)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Calendar className="h-3.5 w-3.5" />
+                            Due {new Date(camp.deadline).toLocaleDateString("en-IN")}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
+          </>
+        ) : null}
+
+        {/* CREATOR MODE: Message Requests + Open Campaigns + Creator Payout Profile */}
+        {mode === "CREATOR" && activeActor?.influencerProfile && (() => {
+          const pendingCreatorThreads = creatorThreads.filter(
+            (t) => t.status === "PENDING"
+          );
+          return (
+          <>
+            {pendingCreatorThreads.length > 0 && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold tracking-tight">
+                    Brand Message Requests
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Accept a business owner&apos;s message request before they can message you directly.
+                  </p>
+                </div>
+                <span className="rounded-full bg-[#F6F7F9] px-3 py-1 text-xs font-semibold text-[#0F1E36]">
+                  {pendingCreatorThreads.length} Pending
+                </span>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                {pendingCreatorThreads.map((thread) => (
+                    <div
+                      key={thread.id}
+                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-[#F6F7F9] p-4 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#0F1E36]">
+                            {thread.brand.name} • {thread.brand.city}
+                          </span>
+                          <StatusBadge
+                            status={
+                              thread.status === "ACCEPTED"
+                                ? "RELEASED"
+                                : thread.status === "DECLINED"
+                                  ? "DISPUTED"
+                                  : "FUNDED_HELD"
+                            }
+                            labelOverride={
+                              thread.status === "ACCEPTED"
+                                ? "Accepted"
+                                : thread.status === "DECLINED"
+                                  ? "Declined"
+                                  : "Pending Request"
+                            }
+                          />
+                        </div>
+                        <p className="mt-2 rounded-lg bg-white p-2.5 text-slate-700 border border-slate-200">
+                          {thread.introMessage}
+                        </p>
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-end gap-2">
+                        {thread.status === "PENDING" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRespondMessageRequest(thread.id, "DECLINED")}
+                              className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-1.5 font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRespondMessageRequest(thread.id, "ACCEPTED")}
+                              className="rounded-xl bg-[#16A34A] px-3 py-1.5 font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                            >
+                              Accept Request
+                            </button>
+                          </>
+                        )}
+                        {thread.status === "ACCEPTED" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDirectMessageError(null);
+                              setDirectMessageInput("");
+                              setChatTarget({
+                                brandId: thread.brandId,
+                                influencerId: thread.influencerId,
+                                peerName: thread.brand.name,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 font-semibold text-white hover:bg-[#1A2F52] cursor-pointer"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>Open Chat ({thread.messages.length})</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+            </section>
+            )}
+
+            <section className="grid gap-6 lg:grid-cols-3">
+              <div className="lg:col-span-2 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-lg font-bold tracking-tight">Open Brand Briefs</h2>
+                  <span className="text-xs font-medium text-slate-500">
+                    Escrow-backed opportunities
+                  </span>
+                </div>
+                <div className="grid gap-4">
+                  {data.campaigns.map((camp) => (
                     <div
                       key={camp.id}
                       className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                            {camp.deliverableType.replace("_", " ")} • {camp.niche}
-                          </span>
-                          <h3 className="mt-0.5 font-bold text-[#0F1E36]">{camp.title}</h3>
+                          <div className="flex items-center gap-2">
+                            <Link
+                              href={`/brands/${camp.brand.id}`}
+                              className="text-xs font-bold text-[#0F1E36] hover:text-[#16A34A] hover:underline"
+                            >
+                              {camp.brand.name}
+                            </Link>
+                            {camp.brand.isVerified && (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
+                            )}
+                            <span className="text-xs text-slate-400">• {camp.brand.city}</span>
+                          </div>
+                          <h3 className="mt-1 text-base font-bold">{camp.title}</h3>
                         </div>
                         <StatusBadge status={camp.status} />
                       </div>
-                      <p className="mt-2 text-xs text-slate-600 line-clamp-2">{camp.description}</p>
-                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-                        <span className="font-semibold text-[#0F1E36]">
-                          Max Budget: {formatINR(camp.maxBudget)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-slate-500">
-                          <Calendar className="h-3.5 w-3.5" />
-                          Due {new Date(camp.deadline).toLocaleDateString("en-IN")}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            </section>
-            )}
-          </>
-        ) : null}
-
-        {/* CREATOR MODE: Message Requests + Open Campaigns + Creator Payout Profile */}
-        {mode === "CREATOR" && activeActor?.influencerProfile && (
-          <>
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold tracking-tight">
-                  Brand Message Requests &amp; Chats
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Accept a business owner&apos;s message request before they can message you directly.
-                </p>
-              </div>
-              <span className="rounded-full bg-[#F6F7F9] px-3 py-1 text-xs font-semibold text-[#0F1E36]">
-                {creatorThreads.filter((t) => t.status === "PENDING").length} Pending
-              </span>
-            </div>
-
-            {creatorThreads.length === 0 ? (
-              <p className="rounded-xl bg-[#F6F7F9] p-4 text-xs text-slate-500">
-                No message requests from brands yet.
-              </p>
-            ) : (
-              <div className="grid gap-3 md:grid-cols-2">
-                {creatorThreads.map((thread) => (
-                  <div
-                    key={thread.id}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-[#F6F7F9] p-4 text-xs"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[#0F1E36]">
-                          {thread.brand.name} • {thread.brand.city}
-                        </span>
-                        <StatusBadge
-                          status={
-                            thread.status === "ACCEPTED"
-                              ? "RELEASED"
-                              : thread.status === "DECLINED"
-                                ? "DISPUTED"
-                                : "FUNDED_HELD"
-                          }
-                          labelOverride={
-                            thread.status === "ACCEPTED"
-                              ? "Accepted"
-                              : thread.status === "DECLINED"
-                                ? "Declined"
-                                : "Pending Request"
-                          }
-                        />
-                      </div>
-                      <p className="mt-2 rounded-lg bg-white p-2.5 text-slate-700 border border-slate-200">
-                        {thread.introMessage}
-                      </p>
-                    </div>
-
-                    <div className="mt-3 flex items-center justify-end gap-2">
-                      {thread.status === "PENDING" && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleRespondMessageRequest(thread.id, "DECLINED")}
-                            className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-1.5 font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
-                          >
-                            Decline
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleRespondMessageRequest(thread.id, "ACCEPTED")}
-                            className="rounded-xl bg-[#16A34A] px-3 py-1.5 font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
-                          >
-                            Accept Request
-                          </button>
-                        </>
-                      )}
-                      {thread.status === "ACCEPTED" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectMessageError(null);
-                            setDirectMessageInput("");
-                            setChatTarget({
-                              brandId: thread.brandId,
-                              influencerId: thread.influencerId,
-                              peerName: thread.brand.name,
-                            });
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 font-semibold text-white hover:bg-[#1A2F52] cursor-pointer"
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          <span>Open Chat ({thread.messages.length})</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="grid gap-6 lg:grid-cols-3">
-            <div className="lg:col-span-2 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Open Brand Briefs</h2>
-                <span className="text-xs font-medium text-slate-500">
-                  Escrow-backed opportunities
-                </span>
-              </div>
-              <div className="grid gap-4">
-                {data.campaigns.map((camp) => (
-                  <div
-                    key={camp.id}
-                    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <Link
-                            href={`/brands/${camp.brand.id}`}
-                            className="text-xs font-bold text-[#0F1E36] hover:text-[#16A34A] hover:underline"
-                          >
-                            {camp.brand.name}
-                          </Link>
-                          {camp.brand.isVerified && (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
-                          )}
-                          <span className="text-xs text-slate-400">• {camp.brand.city}</span>
+                      <p className="mt-2 text-xs text-slate-600">{camp.description}</p>
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs">
+                        <div className="flex items-center gap-4">
+                          <span className="font-semibold text-[#16A34A]">
+                            Budget up to {formatINR(camp.maxBudget)}
+                          </span>
+                          <span className="text-slate-500">{camp.targetAudience}</span>
                         </div>
-                        <h3 className="mt-1 text-base font-bold">{camp.title}</h3>
-                      </div>
-                      <StatusBadge status={camp.status} />
-                    </div>
-                    <p className="mt-2 text-xs text-slate-600">{camp.description}</p>
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs">
-                      <div className="flex items-center gap-4">
-                        <span className="font-semibold text-[#16A34A]">
-                          Budget up to {formatINR(camp.maxBudget)}
-                        </span>
-                        <span className="text-slate-500">{camp.targetAudience}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-md bg-[#F6F7F9] px-2 py-1 font-medium text-slate-700">
-                          {camp.deliverableType.replace("_", " ")}
-                        </span>
-                        {activeActor && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void openMessagesThread({
-                                brandId: camp.brand.id,
-                                influencerId: activeActor.id,
-                                campaignId: camp.id,
-                                introMessage: `Hi ${camp.brand.name}, I'd love to pitch for your "${camp.title}" campaign!`,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
-                            <span>Pitch in Chat</span>
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-md bg-[#F6F7F9] px-2 py-1 font-medium text-slate-700">
+                            {camp.deliverableType.replace("_", " ")}
+                          </span>
+                          {activeActor && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void openMessagesThread({
+                                  brandId: camp.brand.id,
+                                  influencerId: activeActor.id,
+                                  campaignId: camp.id,
+                                  skipAutoSend: true,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
+                              <span>Pitch in Chat</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <aside className="space-y-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-[#0F1E36]">Payout & Tax Profile</h3>
-                  <StatusBadge status="VERIFIED" labelOverride="KYC Verified" />
-                </div>
-                <div className="mt-4 space-y-2.5 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">UPI ID</span>
-                    <span className="font-mono font-semibold">
-                      {activeActor.influencerProfile.upiId}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Bank Account</span>
-                    <span className="font-semibold">
-                      {activeActor.influencerProfile.bankAccountMasked}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-[#F6F7F9] p-2.5 text-[11px] font-medium text-slate-600">
-                    {activeActor.influencerProfile.panTdsDetails}
-                  </div>
-                </div>
-
-                <h4 className="mt-5 text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Reference Portfolio
-                </h4>
-                <div className="mt-2 space-y-2">
-                  {(activeActor.influencerProfile.referenceVideos ?? []).map((vid) => (
-                    <a
-                      key={vid.title}
-                      href={vid.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center justify-between rounded-xl border border-slate-100 p-2.5 text-xs transition hover:bg-[#F6F7F9]"
-                    >
-                      <span className="inline-flex items-center gap-2 font-medium text-[#0F1E36]">
-                        <PlayCircle className="h-4 w-4 text-[#16A34A]" />
-                        {vid.title}
-                      </span>
-                      <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
-                    </a>
                   ))}
                 </div>
-
-                {activeActor.influencerProfile.youtubeHandle && (
-                  <div className="mt-4 flex items-center gap-2 text-xs text-slate-500">
-                    <Video className="h-4 w-4 text-[#DC2626]" />
-                    <span>{activeActor.influencerProfile.youtubeHandle}</span>
-                  </div>
-                )}
               </div>
-            </aside>
-          </section>
+
+              <aside className="space-y-4">
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-[#0F1E36]">Payout & Tax Profile</h3>
+                    <StatusBadge status="VERIFIED" labelOverride="KYC Verified" />
+                  </div>
+                  <div className="mt-4 space-y-2.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">UPI ID</span>
+                      <span className="font-mono font-semibold">
+                        {activeActor.influencerProfile.upiId}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Bank Account</span>
+                      <span className="font-semibold">
+                        {activeActor.influencerProfile.bankAccountMasked}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#F6F7F9] p-2.5 text-[11px] font-medium text-slate-600">
+                      {activeActor.influencerProfile.panTdsDetails}
+                    </div>
+                  </div>
+
+                  <h4 className="mt-5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                    Reference Portfolio
+                  </h4>
+                  <div className="mt-2 space-y-2">
+                    {(activeActor.influencerProfile.referenceVideos ?? []).map((vid) => (
+                      <a
+                        key={vid.title}
+                        href={vid.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between rounded-xl border border-slate-100 p-2.5 text-xs transition hover:bg-[#F6F7F9]"
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium text-[#0F1E36]">
+                          <PlayCircle className="h-4 w-4 text-[#16A34A]" />
+                          {vid.title}
+                        </span>
+                        <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+                      </a>
+                    ))}
+                  </div>
+
+                  {activeActor.influencerProfile.youtubeHandle && (
+                    <div className="mt-4 flex items-center gap-2 text-xs text-slate-500">
+                      <Video className="h-4 w-4 text-[#DC2626]" />
+                      <span>{activeActor.influencerProfile.youtubeHandle}</span>
+                    </div>
+                  )}
+                </div>
+              </aside>
+            </section>
           </>
-        )}
+          );
+        })()}
 
         {/* ADMIN MODE: Treasury KPIs + Disputes & Privacy Guard Moderation */}
         {mode === "ADMIN" && (
           <>
-          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">Total Escrow Held</div>
-              <div className="mt-1.5 text-2xl font-bold text-[#D97706]">
-                {formatINR(
-                  data.deals
-                    .filter((d) => HELD_STATUSES.has(d.status))
-                    .reduce((sum, d) => sum + d.totalEscrowAmount, 0)
-                )}
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">Total Escrow Held</div>
+                <div className="mt-1.5 text-2xl font-bold text-[#D97706]">
+                  {formatINR(
+                    data.deals
+                      .filter((d) => HELD_STATUSES.has(d.status))
+                      .reduce((sum, d) => sum + d.totalEscrowAmount, 0)
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                  Protected until brand verifies
+                </div>
               </div>
-              <div className="mt-1 text-[11px] font-semibold text-slate-500">
-                Protected until brand verifies
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">
-                Kaika Revenue (10% Charge)
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">
+                  Kaika Revenue (10% Charge)
+                </div>
+                <div className="mt-1.5 text-2xl font-bold text-[#16A34A]">
+                  {formatINR(
+                    data.deals
+                      .filter((d) => d.status === "RELEASED")
+                      .reduce((sum, d) => sum + d.protectionFee, 0)
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
+                  From settled collaborations
+                </div>
               </div>
-              <div className="mt-1.5 text-2xl font-bold text-[#16A34A]">
-                {formatINR(
-                  data.deals
-                    .filter((d) => d.status === "RELEASED")
-                    .reduce((sum, d) => sum + d.protectionFee, 0)
-                )}
-              </div>
-              <div className="mt-1 text-[11px] font-semibold text-[#16A34A]">
-                From settled collaborations
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">Open Disputes</div>
-              <div className="mt-1.5 text-2xl font-bold text-[#DC2626]">
-                {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length}
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">Open Disputes</div>
+                <div className="mt-1.5 text-2xl font-bold text-[#DC2626]">
+                  {allDisputes.filter((d) => d.status === "UNDER_REVIEW").length}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                  Frozen pending Admin review
+                </div>
               </div>
-              <div className="mt-1 text-[11px] font-semibold text-slate-500">
-                Frozen pending Admin review
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">Privacy Guard Blocks</div>
-              <div className="mt-1.5 text-2xl font-bold text-[#0F1E36]">
-                {blockedMessages.length}
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="text-xs font-medium text-slate-500">Privacy Guard Blocks</div>
+                <div className="mt-1.5 text-2xl font-bold text-[#0F1E36]">
+                  {blockedMessages.length}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                  Off-platform contact attempts
+                </div>
               </div>
-              <div className="mt-1 text-[11px] font-semibold text-slate-500">
-                Off-platform contact attempts
-              </div>
-            </div>
-          </section>
+            </section>
 
-          <section className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Escrow Dispute Queue</h2>
-                <StatusBadge status="DISPUTED" labelOverride={`${allDisputes.length} Total`} />
-              </div>
-              <div className="space-y-4">
-                {allDisputes.map((disp) => (
-                  <div
-                    key={disp.id}
-                    className="rounded-xl border border-slate-200 bg-[#F6F7F9] p-4"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-[#0F1E36]">
-                          {disp.deal.campaign.title}
+            <section className="grid gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-lg font-bold tracking-tight">Escrow Dispute Queue</h2>
+                  <StatusBadge status="DISPUTED" labelOverride={`${allDisputes.length} Total`} />
+                </div>
+                <div className="space-y-4">
+                  {allDisputes.map((disp) => (
+                    <div
+                      key={disp.id}
+                      className="rounded-xl border border-slate-200 bg-[#F6F7F9] p-4"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-[#0F1E36]">
+                            {disp.deal.campaign.title}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {disp.deal.brand.name} vs {disp.deal.influencer.name} • Escrow{" "}
+                            <span className="font-semibold text-[#0F1E36]">
+                              {formatINR(disp.deal.totalEscrowAmount)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-xs text-slate-500">
-                          {disp.deal.brand.name} vs {disp.deal.influencer.name} • Escrow{" "}
-                          <span className="font-semibold text-[#0F1E36]">
-                            {formatINR(disp.deal.totalEscrowAmount)}
-                          </span>
-                        </div>
+                        <StatusBadge status={disp.status} />
                       </div>
-                      <StatusBadge status={disp.status} />
-                    </div>
 
-                    <p className="mt-2.5 rounded-lg bg-white p-2.5 text-xs text-slate-700 border border-slate-200">
-                      <span className="font-semibold text-[#DC2626]">Reason: </span>
-                      {disp.reason}
-                    </p>
+                      <p className="mt-2.5 rounded-lg bg-white p-2.5 text-xs text-slate-700 border border-slate-200">
+                        <span className="font-semibold text-[#DC2626]">Reason: </span>
+                        {disp.reason}
+                      </p>
 
-                    <div className="mt-3 space-y-1.5">
-                      {(disp.evidenceArtifacts ?? []).map((ev) => (
-                        <div
-                          key={ev.title}
-                          className="flex items-center justify-between text-[11px] text-slate-600"
-                        >
-                          <span className="font-medium">
-                            {ev.title} ({ev.submittedBy})
-                          </span>
-                          <span className="text-slate-500">{ev.note}</span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {disp.status === "UNDER_REVIEW" && (
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleResolveDispute(disp.id, "RESOLVED_RELEASED")}
-                          className="rounded-xl bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
-                        >
-                          Release to Creator
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleResolveDispute(disp.id, "RESOLVED_REFUNDED")}
-                          className="rounded-xl bg-[#0F1E36] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A2F52] cursor-pointer disabled:opacity-50"
-                        >
-                          Refund Brand
-                        </button>
+                      <div className="mt-3 space-y-1.5">
+                        {(disp.evidenceArtifacts ?? []).map((ev) => (
+                          <div
+                            key={ev.title}
+                            className="flex items-center justify-between text-[11px] text-slate-600"
+                          >
+                            <span className="font-medium">
+                              {ev.title} ({ev.submittedBy})
+                            </span>
+                            <span className="text-slate-500">{ev.note}</span>
+                          </div>
+                        ))}
                       </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Privacy Guard Audit Log</h2>
-                <StatusBadge status="BLOCKED" labelOverride="Auto-Blocked" />
-              </div>
-              <div className="space-y-3">
-                {blockedMessages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className="rounded-xl border border-[#DC2626]/25 bg-[#DC2626]/5 p-4"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#0F1E36]">
-                        {msg.sender.name} ({msg.sender.role})
-                      </span>
-                      <span className="text-[11px] font-semibold text-[#DC2626]">
-                        {msg.dealTitle}
-                      </span>
+                      {disp.status === "UNDER_REVIEW" && (
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleResolveDispute(disp.id, "RESOLVED_RELEASED")}
+                            className="rounded-xl bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                          >
+                            Release to Creator
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleResolveDispute(disp.id, "RESOLVED_REFUNDED")}
+                            className="rounded-xl bg-[#0F1E36] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A2F52] cursor-pointer disabled:opacity-50"
+                          >
+                            Refund Brand
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <p className="mt-1.5 text-xs font-mono text-slate-700 line-through">
-                      {msg.content}
-                    </p>
-                    <p className="mt-1.5 text-[11px] font-semibold text-[#DC2626]">
-                      {msg.blockReason}
-                    </p>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
-          </section>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-lg font-bold tracking-tight">Privacy Guard Audit Log</h2>
+                  <StatusBadge status="BLOCKED" labelOverride="Auto-Blocked" />
+                </div>
+                <div className="space-y-3">
+                  {blockedMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="rounded-xl border border-[#DC2626]/25 bg-[#DC2626]/5 p-4"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0F1E36]">
+                          {msg.sender.name} ({msg.sender.role})
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#DC2626]">
+                          {msg.dealTitle}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs font-mono text-slate-700 line-through">
+                        {msg.content}
+                      </p>
+                      <p className="mt-1.5 text-[11px] font-semibold text-[#DC2626]">
+                        {msg.blockReason}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
           </>
         )}
 
         {/* SHARED SECTION: Active Deals & Escrow Pipeline (shown in Brand Mode only after See More) */}
         {(!lockMode || mode !== "BRAND" || (showFullDashboard && (activeNav === "messages" || activeNav === "discover"))) && (
-        <section id="deals-section">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-bold tracking-tight">Deals & Escrow Tracker</h2>
-              <p className="text-xs text-slate-500">
-                Click any deal to open the Escrow Room, Ambassador Milestones, and Privacy-Guarded Chat.
-              </p>
+          <section id="deals-section">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight">Deals & Escrow Tracker</h2>
+                <p className="text-xs text-slate-500">
+                  Click any deal to open the Escrow Room, Ambassador Milestones, and Privacy-Guarded Chat.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-500">
+                {visibleDeals.length} Deals
+              </span>
             </div>
-            <span className="text-xs font-semibold text-slate-500">
-              {visibleDeals.length} Deals
-            </span>
-          </div>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            {visibleDeals.map((deal) => (
-              <div
-                key={deal.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300 hover:shadow-md"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#16A34A]">
-                        {deal.brand.brandProfile?.brandName || deal.brand.name} →{" "}
-                        {deal.influencer.name}
+            <div className="grid gap-4 md:grid-cols-2">
+              {visibleDeals.map((deal) => (
+                <div
+                  key={deal.id}
+                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300 hover:shadow-md"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#16A34A]">
+                          {deal.brand.brandProfile?.brandName || deal.brand.name} →{" "}
+                          {deal.influencer.name}
+                        </div>
+                        <h3 className="mt-0.5 text-base font-bold text-[#0F1E36]">
+                          {deal.campaign.title !== deal.deliverableSummary
+                            ? deal.campaign.title
+                            : `${deal.brand.brandProfile?.brandName || deal.brand.name} Promotion`}
+                        </h3>
                       </div>
-                      <h3 className="mt-0.5 text-base font-bold text-[#0F1E36]">
-                        {deal.campaign.title !== deal.deliverableSummary
-                          ? deal.campaign.title
-                          : `${deal.brand.brandProfile?.brandName || deal.brand.name} Promotion`}
-                      </h3>
+                      <StatusBadge status={deal.status} />
                     </div>
-                    <StatusBadge status={deal.status} />
+
+                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-[#F6F7F9] p-3 text-xs">
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Brand Name
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[#0F1E36]">
+                          {deal.brand.brandProfile?.brandName || deal.brand.name}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Person Name
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[#0F1E36]">
+                          {deal.brand.brandProfile?.contactName || deal.brand.name}
+                        </div>
+                      </div>
+                      <div className="col-span-2 border-t border-slate-200/70 pt-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Promotion Details
+                        </div>
+                        <div className="mt-0.5 font-medium text-slate-700">
+                          {deal.deliverableSummary}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-xs">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Creator Payout</div>
+                        <div className="font-bold">{formatINR(deal.baseAmount)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Kaika Charge (10%)</div>
+                        <div className="font-bold">{formatINR(deal.protectionFee)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Total Escrowed</div>
+                        <div className="font-bold text-[#0F1E36]">
+                          {formatINR(deal.totalEscrowAmount)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {deal.autoReleaseAt && deal.status === "LIVE_SUBMITTED" && (
+                      <div className="mt-3 flex items-center justify-between rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 px-3 py-2 text-xs text-[#D97706]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Clock className="h-3.5 w-3.5" />
+                          72h Auto-Release Timer
+                        </span>
+                        <span className="font-bold">{formatTimeRemaining(deal.autoReleaseAt)}</span>
+                      </div>
+                    )}
+
+                    {deal.milestones.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {deal.milestones.map((ms) => (
+                          <StatusBadge
+                            key={ms.id}
+                            status={ms.status}
+                            labelOverride={`${ms.monthLabel.split("•")[0].trim()}: ${formatINR(ms.amount)}`}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-[#F6F7F9] p-3 text-xs">
-                    <div>
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Brand Name
-                      </div>
-                      <div className="mt-0.5 font-semibold text-[#0F1E36]">
-                        {deal.brand.brandProfile?.brandName || deal.brand.name}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Person Name
-                      </div>
-                      <div className="mt-0.5 font-semibold text-[#0F1E36]">
-                        {deal.brand.brandProfile?.contactName || deal.brand.name}
-                      </div>
-                    </div>
-                    <div className="col-span-2 border-t border-slate-200/70 pt-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Promotion Details
-                      </div>
-                      <div className="mt-0.5 font-medium text-slate-700">
-                        {deal.deliverableSummary}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#F6F7F9] p-3 text-xs">
-                    <div>
-                      <div className="text-[11px] text-slate-500">Creator Payout</div>
-                      <div className="font-bold">{formatINR(deal.baseAmount)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500">Kaika Charge (10%)</div>
-                      <div className="font-bold">{formatINR(deal.protectionFee)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500">Total Escrowed</div>
-                      <div className="font-bold text-[#0F1E36]">
-                        {formatINR(deal.totalEscrowAmount)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {deal.autoReleaseAt && deal.status === "LIVE_SUBMITTED" && (
-                    <div className="mt-3 flex items-center justify-between rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 px-3 py-2 text-xs text-[#D97706]">
-                      <span className="inline-flex items-center gap-1.5 font-semibold">
-                        <Clock className="h-3.5 w-3.5" />
-                        72h Auto-Release Timer
-                      </span>
-                      <span className="font-bold">{formatTimeRemaining(deal.autoReleaseAt)}</span>
-                    </div>
-                  )}
-
-                  {deal.milestones.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {deal.milestones.map((ms) => (
-                        <StatusBadge
-                          key={ms.id}
-                          status={ms.status}
-                          labelOverride={`${ms.monthLabel.split("•")[0].trim()}: ${formatINR(ms.amount)}`}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveDealId(deal.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" />
-                      <span>Open Deal Room ({deal.messages.length})</span>
-                      <ArrowUpRight className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void openMessagesThread({
-                          brandId: deal.brandId,
-                          influencerId: deal.influencerId,
-                          campaignId: deal.campaignId,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F1E36] transition hover:bg-slate-50 cursor-pointer"
-                    >
-                      <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
-                      <span>Messages</span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {mode === "BRAND" && deal.status === "NEGOTIATION" && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={() => handleDealStatus(deal.id, "FUNDED_HELD")}
-                        className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                        onClick={() => setActiveDealId(deal.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1E36] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#1A2F52] cursor-pointer"
                       >
-                        Fund Escrow
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>Open Deal Room ({deal.messages.length})</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                    {mode === "BRAND" &&
-                      (deal.status === "LIVE_SUBMITTED" || deal.status === "FUNDED_HELD") && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openMessagesThread({
+                            brandId: deal.brandId,
+                            influencerId: deal.influencerId,
+                            campaignId: deal.campaignId,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F1E36] transition hover:bg-slate-50 cursor-pointer"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5 text-[#16A34A]" />
+                        <span>Messages</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {mode === "BRAND" && deal.status === "NEGOTIATION" && (
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => handleDealStatus(deal.id, "DISPUTED")}
-                          className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
+                          onClick={() => handleDealStatus(deal.id, "FUNDED_HELD")}
+                          className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                         >
-                          Flag Misuse
+                          Fund Escrow
                         </button>
                       )}
-                    {mode === "BRAND" && deal.status === "LIVE_SUBMITTED" && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleDealStatus(deal.id, "RELEASED")}
-                        className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
-                      >
-                        Approve &amp; Release
-                      </button>
-                    )}
-                    {mode === "ADMIN" &&
-                      deal.status !== "RELEASED" &&
-                      deal.status !== "REFUNDED" && (
+                      {mode === "BRAND" &&
+                        (deal.status === "LIVE_SUBMITTED" || deal.status === "FUNDED_HELD") && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDealStatus(deal.id, "DISPUTED")}
+                            className="rounded-xl border border-[#DC2626]/30 bg-white px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer disabled:opacity-50"
+                          >
+                            Flag Misuse
+                          </button>
+                        )}
+                      {mode === "BRAND" && deal.status === "LIVE_SUBMITTED" && (
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => handleDealStatus(deal.id, "RELEASED")}
                           className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                         >
-                          Release Funds
+                          Approve &amp; Release
                         </button>
                       )}
+                      {mode === "ADMIN" &&
+                        deal.status !== "RELEASED" &&
+                        deal.status !== "REFUNDED" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDealStatus(deal.id, "RELEASED")}
+                            className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
+                          >
+                            Release Funds
+                          </button>
+                        )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        </section>
+              ))}
+            </div>
+          </section>
         )}
       </main>
 
@@ -1907,7 +1960,7 @@ export function KaikaDashboard({
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Type message (phone numbers & UPI IDs are auto-blocked)..."
+                  placeholder="Write a message..."
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F1E36]"
                 />
                 <button
@@ -2139,11 +2192,10 @@ export function KaikaDashboard({
                   {activeDirectThread.messages.map((msg) => (
                     <div
                       key={msg.id}
-                      className={`rounded-xl p-3 text-xs ${
-                        msg.isBlocked
-                          ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
-                          : "border border-slate-200 bg-white text-[#0F1E36]"
-                      }`}
+                      className={`rounded-xl p-3 text-xs ${msg.isBlocked
+                        ? "border border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626]"
+                        : "border border-slate-200 bg-white text-[#0F1E36]"
+                        }`}
                     >
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <span className="font-bold">{msg.sender.name}</span>
@@ -2174,7 +2226,7 @@ export function KaikaDashboard({
                     type="text"
                     value={directMessageInput}
                     onChange={(e) => setDirectMessageInput(e.target.value)}
-                    placeholder="Type message (phone numbers & UPI IDs are auto-blocked)..."
+                    placeholder="Write a message..."
                     className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F1E36]"
                   />
                   <button
@@ -2302,6 +2354,22 @@ export function KaikaDashboard({
           </div>
         )}
       </ModalDrawer>
+
+      {/* Fixed Bottom-Right Instagram-Style Messages Pill (Brand & Creator) */}
+      {(mode === "BRAND" || mode === "CREATOR") && (
+        <Link
+          href="/messages"
+          className="fixed bottom-6 right-6 z-40 inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-[#0F1E36] px-5 py-3 text-sm font-semibold text-white shadow-xl transition-all duration-200 hover:bg-[#1A2F52] hover:shadow-2xl active:scale-95"
+        >
+          <Send className="h-4 w-4 text-white" />
+          <span>Messages</span>
+          {liveUnreadCount > 0 && (
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#16A34A] px-1.5 text-[11px] font-bold text-white">
+              {liveUnreadCount > 99 ? "99+" : liveUnreadCount}
+            </span>
+          )}
+        </Link>
+      )}
     </div>
   );
 }

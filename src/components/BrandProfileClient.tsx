@@ -69,6 +69,7 @@ export function BrandProfileClient({
         body: JSON.stringify({
           brandId: brand.id,
           campaignId,
+          skipAutoSend: true,
         }),
       });
       const data = await res.json();

@@ -73,6 +73,8 @@ interface ProfileRegisterProps {
     ambassadorMonthlyRate: number;
     referenceVideos?: Array<{ title: string; url: string }>;
     upiId: string | null;
+    defaultPitchEnabled?: boolean;
+    defaultPitchMessage?: string | null;
   } | null;
   initialBrand: {
     contactName: string;
@@ -126,6 +128,12 @@ export function ProfileRegisterClient({
     String(initialInfluencer?.ambassadorMonthlyRate ?? 25000)
   );
   const [upiId, setUpiId] = useState(initialInfluencer?.upiId ?? "");
+  const [defaultPitchEnabled, setDefaultPitchEnabled] = useState(
+    initialInfluencer?.defaultPitchEnabled ?? true
+  );
+  const [defaultPitchMessage, setDefaultPitchMessage] = useState(
+    initialInfluencer?.defaultPitchMessage ?? ""
+  );
   const [referenceVideos, setReferenceVideos] = useState<
     Array<{ title: string; url: string }>
   >(
@@ -194,6 +202,8 @@ export function ProfileRegisterClient({
               (v) => v.title.trim() && v.url.trim()
             ),
             upiId,
+            defaultPitchEnabled,
+            defaultPitchMessage,
           }
         : {
             role: "BRAND" as const,
@@ -632,6 +642,50 @@ export function ProfileRegisterClient({
                       placeholder="name@okhdfc"
                       className="w-full rounded-xl border border-slate-300 bg-[#F6F7F9] px-3.5 py-2.5 outline-none focus:border-[#16A34A] focus:bg-white"
                     />
+                  </div>
+
+                  {/* Default Pitch Message Settings */}
+                  <div className="rounded-2xl border border-slate-200 bg-[#F6F7F9] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-[#0F1E36]">
+                          Default Pitch Message (Pitch in Chat)
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Pre-fills your intro, promotion offer, and rates in chat without auto-sending.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={defaultPitchEnabled}
+                        onClick={() => setDefaultPitchEnabled((v) => !v)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          defaultPitchEnabled ? "bg-[#16A34A]" : "bg-slate-300"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                            defaultPitchEnabled ? "translate-x-6" : "translate-x-1"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {defaultPitchEnabled && (
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-[#0F1E36]">
+                          Custom Default Message (leave blank to auto-generate from your profile &amp; rates)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={defaultPitchMessage}
+                          onChange={(e) => setDefaultPitchMessage(e.target.value)}
+                          placeholder={`Hi! I am ${displayName || "a creator"}, a ${niche} creator from ${infCity}. I can promote your campaign with a Reel (₹${reelRate || "8500"}) or Story (₹${storyRate || "3000"}). Let's collaborate!`}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs outline-none focus:border-[#16A34A]"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -34,6 +34,8 @@ async function ProfileEditLoader() {
           ambassadorMonthlyRate: true,
           referenceVideos: true,
           upiId: true,
+          defaultPitchEnabled: true,
+          defaultPitchMessage: true,
         },
       },
       brandProfile: {

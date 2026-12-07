@@ -46,3 +46,80 @@ textarea {
     scroll-behavior: auto;
   }
 }
+
+/* Site-Wide Dark Mode Theme (True Neutral Black/Charcoal — no blue tint) */
+html[data-theme="dark"] body,
+html.dark body {
+  background-color: #09090b !important;
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="dark"] .kaika-theme-surface,
+html.dark .kaika-theme-surface {
+  background-color: #09090b !important;
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="dark"] [class*="bg-[#0F1E36]"],
+html.dark [class*="bg-[#0F1E36]"] {
+  background-color: #111113 !important;
+}
+
+html[data-theme="dark"] .bg-white,
+html.dark .bg-white {
+  background-color: #141416 !important;
+}
+
+html[data-theme="dark"] [class*="bg-[#F6F7F9]"],
+html.dark [class*="bg-[#F6F7F9]"] {
+  background-color: #1e1e21 !important;
+}
+
+html[data-theme="dark"] .bg-slate-50,
+html[data-theme="dark"] .bg-slate-100,
+html.dark .bg-slate-50,
+html.dark .bg-slate-100 {
+  background-color: #1e1e21 !important;
+}
+
+html[data-theme="dark"] [class*="text-[#0F1E36]"],
+html.dark [class*="text-[#0F1E36]"] {
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="dark"] [class*="text-slate-700"],
+html[data-theme="dark"] [class*="text-slate-600"],
+html.dark [class*="text-slate-700"],
+html.dark [class*="text-slate-600"] {
+  color: #d4d4d8 !important;
+}
+
+html[data-theme="dark"] [class*="text-slate-500"],
+html[data-theme="dark"] [class*="text-slate-400"],
+html.dark [class*="text-slate-500"],
+html.dark [class*="text-slate-400"] {
+  color: #a1a1aa !important;
+}
+
+html[data-theme="dark"] [class*="border-slate-"],
+html.dark [class*="border-slate-"] {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea,
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #1e1e21 !important;
+  color: #f4f4f5 !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder,
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #71717a !important;
+}

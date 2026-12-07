@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
       typeof body?.campaignId === "string" && body.campaignId
         ? body.campaignId
         : null;
+    const skipAutoSend = Boolean(body?.skipAutoSend);
     const introMessage =
       typeof body?.introMessage === "string" && body.introMessage.trim()
         ? body.introMessage.trim()
@@ -39,10 +40,19 @@ export async function POST(req: NextRequest) {
     });
 
     if (existing) {
+      if (campaignId && existing.campaignId !== campaignId) {
+        await prisma.directThread.update({
+          where: { id: existing.id },
+          data: { campaignId },
+        });
+      }
+      const query = campaignId
+        ? `threadId=${existing.id}&campaignId=${encodeURIComponent(campaignId)}`
+        : `threadId=${existing.id}`;
       return NextResponse.json({
         ok: true,
         threadId: existing.id,
-        redirectTo: `/messages?threadId=${existing.id}`,
+        redirectTo: `/messages?${query}`,
       });
     }
 
@@ -57,25 +67,35 @@ export async function POST(req: NextRequest) {
         campaignId,
         status: initialStatus,
         negotiationStatus: "NEGOTIATING",
-        introMessage,
+        introMessage: skipAutoSend ? "" : introMessage,
         lastMessageAt: new Date(),
-        lastMessagePreview: introMessage.slice(0, 100),
-        brandUnreadCount: session.role === "INFLUENCER" ? 1 : 0,
-        influencerUnreadCount: session.role === "BRAND" ? 1 : 0,
-        messages: {
-          create: {
-            senderId: session.userId,
-            content: introMessage,
-          },
-        },
+        lastMessagePreview: skipAutoSend
+          ? "Drafting pitch..."
+          : introMessage.slice(0, 100),
+        brandUnreadCount: skipAutoSend ? 0 : session.role === "INFLUENCER" ? 1 : 0,
+        influencerUnreadCount: skipAutoSend ? 0 : session.role === "BRAND" ? 1 : 0,
+        ...(skipAutoSend
+          ? {}
+          : {
+              messages: {
+                create: {
+                  senderId: session.userId,
+                  content: introMessage,
+                },
+              },
+            }),
       },
     });
+
+    const query = campaignId
+      ? `threadId=${thread.id}&campaignId=${encodeURIComponent(campaignId)}`
+      : `threadId=${thread.id}`;
 
     return NextResponse.json(
       {
         ok: true,
         threadId: thread.id,
-        redirectTo: `/messages?threadId=${thread.id}`,
+        redirectTo: `/messages?${query}`,
       },
       { status: 201 }
     );

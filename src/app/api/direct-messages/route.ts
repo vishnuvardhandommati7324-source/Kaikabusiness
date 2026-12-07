@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { detectOffPlatformContact } from "@/lib/privacyGuard";
+import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,16 +16,29 @@ export async function POST(req: NextRequest) {
 
     const trimmed = content.trim();
     const sender = await prisma.user.findUnique({ where: { id: senderId } });
-    const blockReason =
-      sender?.privacyGuardEnabled !== false
-        ? detectOffPlatformContact(trimmed)
-        : null;
 
     let thread = await prisma.directThread.findUnique({
       where: {
         brandId_influencerId: { brandId, influencerId },
       },
     });
+
+    const recentMessages = thread
+      ? await prisma.directMessage.findMany({
+          where: { threadId: thread.id, senderId, isBlocked: false },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+          select: { content: true },
+        })
+      : [];
+
+    const blockReason =
+      sender?.privacyGuardEnabled !== false
+        ? detectOffPlatformContactWithHistory(
+            trimmed,
+            recentMessages.map((m) => m.content).reverse()
+          )
+        : null;
 
     // Rule 1: First contact from Business Owner creates a PENDING message request
     if (!thread) {

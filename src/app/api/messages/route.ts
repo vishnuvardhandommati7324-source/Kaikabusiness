@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { detectOffPlatformContact } from "@/lib/privacyGuard";
+import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,10 +14,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sender = await prisma.user.findUnique({ where: { id: senderId } });
+    const [sender, recentMessages] = await Promise.all([
+      prisma.user.findUnique({ where: { id: senderId } }),
+      prisma.message.findMany({
+        where: { dealId, senderId, isBlocked: false },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        select: { content: true },
+      }),
+    ]);
+
     const blockReason =
       sender?.privacyGuardEnabled !== false
-        ? detectOffPlatformContact(content)
+        ? detectOffPlatformContactWithHistory(
+            content.trim(),
+            recentMessages.map((m) => m.content).reverse()
+          )
         : null;
 
     const message = await prisma.message.create({
