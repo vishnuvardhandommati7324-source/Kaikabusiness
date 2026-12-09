@@ -8,7 +8,9 @@ import {
   ArrowRight,
   CheckCircle2,
   ChevronDown,
+  CreditCard,
   ExternalLink,
+  ImagePlus,
   Lock,
   MessageSquare,
   Search,
@@ -16,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 import { formatINR } from "@/lib/format";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -24,6 +27,10 @@ import {
   playMessageSentSound,
 } from "@/lib/soundEffects";
 import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
+import {
+  PaymentGatewayModal,
+  type PaymentGatewayResult,
+} from "@/components/PaymentGatewayModal";
 
 export interface DmThreadItem {
   id: string;
@@ -71,6 +78,8 @@ export interface DmThreadItem {
     id: string;
     senderId: string;
     content: string;
+    attachmentUrl?: string | null;
+    attachmentType?: string | null;
     isBlocked: boolean;
     blockReason: string | null;
     createdAt: string;
@@ -131,6 +140,15 @@ export function MessagesWorkspaceClient({
   const [busy, setBusy] = useState(false);
   const [showInfluencerProfileModal, setShowInfluencerProfileModal] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<{
+    url: string;
+    type: "image" | "video";
+    name: string;
+  } | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [showPayModal, setShowPayModal] = useState(false);
+
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const knownMessageIdsRef = useRef<Set<string>>(
@@ -291,19 +309,24 @@ export function MessagesWorkspaceClient({
     };
   }
 
-  async function sendMessageText(text: string): Promise<boolean> {
-    if (!selectedThread || !text.trim()) return false;
-    const recentMine = selectedThread.messages
-      .filter((m) => m.senderId === currentUserId && !m.isBlocked)
-      .slice(-5)
-      .map((m) => m.content);
-    const localBlockReason = detectOffPlatformContactWithHistory(
-      text.trim(),
-      recentMine
-    );
-    if (localBlockReason) {
-      setErrorMsg(localBlockReason);
-      return false;
+  async function sendMessageText(
+    text: string,
+    media?: { url: string; type: "image" | "video" } | null
+  ): Promise<boolean> {
+    if (!selectedThread || (!text.trim() && !media)) return false;
+    if (text.trim()) {
+      const recentMine = selectedThread.messages
+        .filter((m) => m.senderId === currentUserId && !m.isBlocked)
+        .slice(-5)
+        .map((m) => m.content);
+      const localBlockReason = detectOffPlatformContactWithHistory(
+        text.trim(),
+        recentMine
+      );
+      if (localBlockReason) {
+        setErrorMsg(localBlockReason);
+        return false;
+      }
     }
 
     setBusy(true);
@@ -317,6 +340,8 @@ export function MessagesWorkspaceClient({
           influencerId: selectedThread.influencerId,
           senderId: currentUserId,
           content: text.trim(),
+          attachmentUrl: media?.url ?? null,
+          attachmentType: media?.type ?? null,
         }),
       });
       const data = await res.json();
@@ -337,12 +362,102 @@ export function MessagesWorkspaceClient({
     }
   }
 
+  function handleMediaFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const isVideo = file.type.startsWith("video/");
+    const isImage = file.type.startsWith("image/");
+    if (!isImage && !isVideo) {
+      setErrorMsg("Please select an image or video file.");
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setErrorMsg("Media file must be under 4 MB.");
+      return;
+    }
+
+    setErrorMsg(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setPendingMedia({
+          url: reader.result,
+          type: isVideo ? "video" : "image",
+          name: file.name,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function openBrandPayModal() {
+    if (!selectedThread) return;
+    setShowPayModal(true);
+  }
+
+  async function handleGatewayPaymentSuccess(result: PaymentGatewayResult) {
+    if (!selectedThread) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      let ok = false;
+      if (
+        selectedThread.latestDeal &&
+        selectedThread.latestDeal.status === "NEGOTIATION"
+      ) {
+        const res = await fetch("/api/deals", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dealId: selectedThread.latestDeal.id,
+            status: "FUNDED_HELD",
+            baseAmount: result.totalBase,
+            deliverableSummary: result.summaryLabel,
+          }),
+        });
+        ok = res.ok;
+      } else {
+        const res = await fetch("/api/deals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            campaignId: selectedThread.campaignId || undefined,
+            productName: result.summaryLabel,
+            brandId: selectedThread.brandId,
+            influencerId: selectedThread.influencerId,
+            deliverableSummary: result.summaryLabel,
+            baseAmount: result.totalBase,
+            protectionFee: result.protectionFee,
+            status: "FUNDED_HELD",
+          }),
+        });
+        ok = res.ok;
+      }
+
+      if (!ok) {
+        setErrorMsg("Escrow lock failed after payment. Please contact support.");
+        return;
+      }
+
+      await sendMessageText(
+        `Paid ${formatINR(result.totalEscrow)} via ${result.paymentMethod} (Ref: ${result.transactionRef}) for ${result.summaryLabel}. Funds are now held safely by Kaika Business Admin in Escrow.`
+      );
+      setShowPayModal(false);
+      await refreshThreads();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!chatInput.trim()) return;
-    const ok = await sendMessageText(chatInput);
+    if (!chatInput.trim() && !pendingMedia) return;
+    const ok = await sendMessageText(chatInput, pendingMedia);
     if (ok) {
       setChatInput("");
+      setPendingMedia(null);
       await refreshThreads();
     }
   }
@@ -386,6 +501,9 @@ export function MessagesWorkspaceClient({
         }),
       });
       if (res.ok) {
+        if (status === "LIVE_SUBMITTED") {
+          playMessageSentSound();
+        }
         setLivePostUrl("");
         await refreshThreads();
       }
@@ -580,13 +698,27 @@ export function MessagesWorkspaceClient({
                   </div>
                 </Link>
 
-                <Link
-                  href={peer.profileHref}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-[#F6F7F9] px-3 py-1.5 text-xs font-semibold text-[#0F1E36] hover:bg-slate-200"
-                >
-                  <span>View Profile</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+                <div className="flex items-center gap-2">
+                  {currentUserRole === "BRAND" &&
+                    (!selectedThread.latestDeal ||
+                      selectedThread.latestDeal.status === "NEGOTIATION") && (
+                      <button
+                        type="button"
+                        onClick={openBrandPayModal}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        <span>Pay</span>
+                      </button>
+                    )}
+                  <Link
+                    href={peer.profileHref}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-[#F6F7F9] px-3 py-1.5 text-xs font-semibold text-[#0F1E36] hover:bg-slate-200"
+                  >
+                    <span>View Profile</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
               </div>
 
               {/* Pinned Secure Deal / Negotiation Card */}
@@ -602,6 +734,21 @@ export function MessagesWorkspaceClient({
                         <span className="font-semibold text-white">
                           {formatINR(selectedThread.latestDeal.baseAmount)}
                         </span>
+                        {selectedThread.latestDeal.submittedPostUrl && (
+                          <>
+                            {" "}
+                            •{" "}
+                            <a
+                              href={selectedThread.latestDeal.submittedPostUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-300 underline hover:text-emerald-200"
+                            >
+                              <span>View Live Post</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </>
+                        )}
                       </div>
                     </div>
                     <StatusBadge status={selectedThread.latestDeal.status} />
@@ -640,7 +787,48 @@ export function MessagesWorkspaceClient({
                             <p className="mt-1 text-[11px]">{msg.blockReason}</p>
                           </div>
                         ) : (
-                          <p>{msg.content}</p>
+                          <div className="space-y-2">
+                            {msg.attachmentUrl && msg.attachmentType === "video" && (
+                              <video
+                                src={msg.attachmentUrl}
+                                controls
+                                className="max-h-52 w-full rounded-xl border border-white/15 bg-black"
+                              />
+                            )}
+                            {msg.attachmentUrl && msg.attachmentType !== "video" && (
+                              <img
+                                src={msg.attachmentUrl}
+                                alt="Shared requirement media"
+                                className="max-h-56 w-auto rounded-xl border border-white/15 object-cover"
+                              />
+                            )}
+                            {msg.content &&
+                              (msg.content.startsWith("Live Deliverable Submitted: ") ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center gap-1.5 font-bold text-emerald-400">
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <span>Live Deliverable Link Submitted</span>
+                                  </div>
+                                  <a
+                                    href={msg.content
+                                      .replace("Live Deliverable Submitted: ", "")
+                                      .trim()}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 font-semibold text-emerald-300 underline break-all hover:bg-emerald-500/25"
+                                  >
+                                    <span>
+                                      {msg.content
+                                        .replace("Live Deliverable Submitted: ", "")
+                                        .trim()}
+                                    </span>
+                                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                                  </a>
+                                </div>
+                              ) : (
+                                <p>{msg.content}</p>
+                              ))}
+                          </div>
                         )}
                         <div className="mt-1 text-[10px] opacity-65 text-right">
                           {new Date(msg.createdAt).toLocaleTimeString("en-IN", {
@@ -772,7 +960,51 @@ export function MessagesWorkspaceClient({
                           </button>
                         </div>
                       )}
+                      {pendingMedia && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
+                          <div className="flex items-center gap-2 truncate">
+                            {pendingMedia.type === "image" ? (
+                              <img
+                                src={pendingMedia.url}
+                                alt={pendingMedia.name}
+                                className="h-9 w-9 rounded-lg object-cover border border-slate-200"
+                              />
+                            ) : (
+                              <span className="rounded-lg bg-[#0F1E36] px-2 py-1 text-[10px] font-bold text-white">
+                                VIDEO
+                              </span>
+                            )}
+                            <span className="truncate font-semibold text-[#0F1E36]">
+                              {pendingMedia.name}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPendingMedia(null)}
+                            className="rounded-lg p-1 text-slate-500 hover:text-[#DC2626] cursor-pointer"
+                            aria-label="Remove attached media"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                       <div className="flex items-end gap-2">
+                        <input
+                          ref={mediaInputRef}
+                          type="file"
+                          accept="image/*,video/*"
+                          onChange={handleMediaFileChange}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => mediaInputRef.current?.click()}
+                          title="Add Media (Image or Video)"
+                          className="inline-flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-[#F6F7F9] px-3 text-xs font-semibold text-[#0F1E36] transition hover:bg-slate-200 cursor-pointer"
+                        >
+                          <ImagePlus className="h-4 w-4 text-[#16A34A]" />
+                          <span className="hidden sm:inline">Add Media</span>
+                        </button>
                         <textarea
                           rows={2}
                           value={chatInput}
@@ -788,7 +1020,7 @@ export function MessagesWorkspaceClient({
                         />
                         <button
                           type="submit"
-                          disabled={busy || !chatInput.trim()}
+                          disabled={busy || (!chatInput.trim() && !pendingMedia)}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                         >
                           <Send className="h-3.5 w-3.5" />
@@ -845,16 +1077,31 @@ export function MessagesWorkspaceClient({
                       { key: "RELEASED", label: "4. Verified & Released" },
                     ].map((step) => {
                       const active = selectedThread.latestDeal?.status === step.key;
+                      const showStageTwoPay =
+                        step.key === "FUNDED_HELD" &&
+                        currentUserRole === "BRAND" &&
+                        selectedThread.latestDeal?.status === "NEGOTIATION";
                       return (
                         <div
                           key={step.key}
-                          className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 ${active
+                          className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${active
                             ? "bg-[#16A34A]/10 font-bold text-[#16A34A]"
                             : "text-slate-500"
                             }`}
                         >
-                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                          <span>{step.label}</span>
+                          <div className="flex items-center gap-2">
+                            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                            <span>{step.label}</span>
+                          </div>
+                          {showStageTwoPay && (
+                            <button
+                              type="button"
+                              onClick={openBrandPayModal}
+                              className="rounded-lg bg-[#16A34A] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#15803D] cursor-pointer"
+                            >
+                              Pay
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -892,12 +1139,31 @@ export function MessagesWorkspaceClient({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDealAction("FUNDED_HELD")}
+                        onClick={openBrandPayModal}
                         className="w-full rounded-xl bg-[#16A34A] py-2 font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                       >
-                        Fund Escrow ({formatINR(selectedThread.latestDeal.totalEscrowAmount)})
+                        Pay ({formatINR(selectedThread.latestDeal.totalEscrowAmount)})
                       </button>
                     )}
+
+                  {selectedThread.latestDeal.submittedPostUrl && (
+                    <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                      <div className="font-bold text-[#0F1E36]">
+                        Submitted Live Link
+                      </div>
+                      <a
+                        href={selectedThread.latestDeal.submittedPostUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#16A34A]/40 bg-[#16A34A]/10 px-3 py-2 font-semibold text-[#16A34A] hover:bg-[#16A34A]/20"
+                      >
+                        <span className="truncate">
+                          {selectedThread.latestDeal.submittedPostUrl}
+                        </span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      </a>
+                    </div>
+                  )}
 
                   {currentUserRole === "BRAND" &&
                     selectedThread.latestDeal.status === "LIVE_SUBMITTED" && (
@@ -1040,6 +1306,29 @@ export function MessagesWorkspaceClient({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Brand Escrow Payment Gateway Modal */}
+      {selectedThread && (
+        <PaymentGatewayModal
+          key={`${selectedThread.id}-${showPayModal ? "open" : "closed"}`}
+          open={showPayModal}
+          onClose={() => setShowPayModal(false)}
+          creatorName={
+            selectedThread.influencer.influencerProfile?.displayName ||
+            selectedThread.influencer.name
+          }
+          initialPromoType={
+            selectedThread.latestDeal?.deliverableSummary ||
+            "Instagram Reel Promotion"
+          }
+          initialRate={
+            selectedThread.latestDeal?.baseAmount ??
+            selectedThread.influencer.influencerProfile?.reelRate ??
+            12000
+          }
+          onPaymentSuccess={handleGatewayPaymentSuccess}
+        />
       )}
     </div>
   );

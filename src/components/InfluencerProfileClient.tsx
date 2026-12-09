@@ -21,6 +21,7 @@ import {
 import { formatCompactCount, formatINR } from "@/lib/format";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { playMessageSentSound } from "@/lib/soundEffects";
 
 export interface InfluencerDetailData {
   id: string;
@@ -199,6 +200,7 @@ export function InfluencerProfileClient({
       });
       const json = await res.json();
       if (res.ok && json.message) {
+        playMessageSentSound();
         setActiveDeal((prev) =>
           prev
             ? { ...prev, messages: [...(prev.messages ?? []), json.message] }
@@ -232,6 +234,7 @@ export function InfluencerProfileClient({
         setDirectError(json.error || "Could not send message.");
         return;
       }
+      playMessageSentSound();
       setThread({
         ...json.thread,
         messages: [...(thread?.messages ?? []), json.message],

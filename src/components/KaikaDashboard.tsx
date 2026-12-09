@@ -28,6 +28,12 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import { ScrollReveal } from "@/components/ui/ScrollReveal";
 import { BrandSpotlightFlow } from "@/components/BrandSpotlightFlow";
+import { KaikaIntroOverlay } from "@/components/KaikaIntroOverlay";
+import {
+  PaymentGatewayModal,
+  type PaymentGatewayResult,
+} from "@/components/PaymentGatewayModal";
+import { WithdrawGatewayModal } from "@/components/WithdrawGatewayModal";
 import {
   playMessageReceivedSound,
   playMessageSentSound,
@@ -198,6 +204,21 @@ export function KaikaDashboard({
   const router = useRouter();
   const [data, setData] = useState<MarketplaceData>(initialData);
   const [mode, setMode] = useState<AppMode>(initialMode);
+  const [showBrandIntro, setShowBrandIntro] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem("kaika_play_intro") === "1") {
+        const raf = requestAnimationFrame(() => {
+          window.sessionStorage.removeItem("kaika_play_intro");
+          setShowBrandIntro(true);
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const brands = useMemo(() => data.users.filter((u) => u.role === "BRAND"), [data.users]);
   const creators = useMemo(() => data.users.filter((u) => u.role === "INFLUENCER"), [data.users]);
@@ -225,7 +246,9 @@ export function KaikaDashboard({
   const [profileCreator, setProfileCreator] = useState<MarketplaceUser | null>(null);
 
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
+  const [payDealTarget, setPayDealTarget] = useState<MarketplaceDeal | null>(null);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [proposeCreator, setProposeCreator] = useState<MarketplaceUser | null>(null);
   const [chatTarget, setChatTarget] = useState<{
     brandId: string;
@@ -648,6 +671,10 @@ export function KaikaDashboard({
 
   return (
     <div className="kaika-theme-surface min-h-screen bg-[#F6F7F9] text-[#0F1E36] transition-colors duration-200">
+      <KaikaIntroOverlay
+        visible={showBrandIntro}
+        onComplete={() => setShowBrandIntro(false)}
+      />
       <TopNavbar
         mode={mode}
         onModeChange={lockMode ? () => { } : setMode}
@@ -1424,6 +1451,13 @@ export function KaikaDashboard({
                     <div className="rounded-xl bg-[#F6F7F9] p-2.5 text-[11px] font-medium text-slate-600">
                       {activeActor.influencerProfile.panTdsDetails}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawOpen(true)}
+                      className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
+                    >
+                      <span>Withdraw &amp; Monthly Auto-Credit</span>
+                    </button>
                   </div>
 
                   <h4 className="mt-5 text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -1755,10 +1789,10 @@ export function KaikaDashboard({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => handleDealStatus(deal.id, "FUNDED_HELD")}
+                          onClick={() => setPayDealTarget(deal)}
                           className="rounded-xl bg-[#16A34A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer disabled:opacity-50"
                         >
-                          Fund Escrow
+                          Pay ({formatINR(deal.totalEscrowAmount)})
                         </button>
                       )}
                       {mode === "BRAND" &&
@@ -2078,6 +2112,19 @@ export function KaikaDashboard({
             </div>
           </div>
 
+          {mode === "CREATOR" && (
+            <button
+              type="button"
+              onClick={() => {
+                setWalletOpen(false);
+                setWithdrawOpen(true);
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#15803D] cursor-pointer"
+            >
+              <span>Withdraw Funds / Set Monthly Auto-Credit</span>
+            </button>
+          )}
+
           <div>
             <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
               Active Escrow Commitments
@@ -2354,6 +2401,46 @@ export function KaikaDashboard({
           </div>
         )}
       </ModalDrawer>
+
+      {payDealTarget && (
+        <PaymentGatewayModal
+          key={payDealTarget.id}
+          open={true}
+          onClose={() => setPayDealTarget(null)}
+          creatorName={payDealTarget.influencer.name}
+          initialPromoType={payDealTarget.deliverableSummary}
+          initialRate={payDealTarget.baseAmount}
+          onPaymentSuccess={async (result: PaymentGatewayResult) => {
+            const res = await fetch("/api/deals", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                dealId: payDealTarget.id,
+                status: "FUNDED_HELD",
+                baseAmount: result.totalBase,
+                deliverableSummary: result.summaryLabel,
+              }),
+            });
+            if (res.ok) {
+              setPayDealTarget(null);
+              await refreshMarketplace();
+            }
+          }}
+        />
+      )}
+
+      {mode === "CREATOR" && activeActor?.influencerProfile && (
+        <WithdrawGatewayModal
+          open={withdrawOpen}
+          onClose={() => setWithdrawOpen(false)}
+          availableBalance={wallet.availableBalance}
+          defaultUpiId={activeActor.influencerProfile.upiId}
+          defaultBankMasked={activeActor.influencerProfile.bankAccountMasked}
+          onWithdrawSuccess={async () => {
+            await refreshMarketplace();
+          }}
+        />
+      )}
 
       {/* Fixed Bottom-Right Instagram-Style Messages Pill (Brand & Creator) */}
       {(mode === "BRAND" || mode === "CREATOR") && (

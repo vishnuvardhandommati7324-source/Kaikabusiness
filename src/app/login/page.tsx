@@ -153,6 +153,11 @@ export default function LoginPage() {
       setWhoAreYouStage(0);
       setOtpApproved(true);
       try {
+        window.sessionStorage.setItem("kaika_play_intro", "1");
+      } catch {
+        // ignore storage errors
+      }
+      try {
         const audio = approvedAudioRef.current ?? new Audio("/audio/otp-approved.mp3");
         audio.currentTime = 0;
         audio.volume = 0.95;
@@ -477,6 +482,13 @@ export default function LoginPage() {
               {/* Continue with Apple */}
               <a
                 href="/api/auth/apple"
+                onClick={() => {
+                  try {
+                    window.sessionStorage.setItem("kaika_play_intro", "1");
+                  } catch {
+                    // ignore
+                  }
+                }}
                 className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-black px-4 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-slate-900 active:scale-[0.985]"
               >
                 <svg className="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
@@ -488,6 +500,13 @@ export default function LoginPage() {
               {/* Continue with Google */}
               <a
                 href="/api/auth/google"
+                onClick={() => {
+                  try {
+                    window.sessionStorage.setItem("kaika_play_intro", "1");
+                  } catch {
+                    // ignore
+                  }
+                }}
                 className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#0F1E36] transition-all duration-200 hover:bg-[#F6F7F9] active:scale-[0.985]"
               >
                 <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">

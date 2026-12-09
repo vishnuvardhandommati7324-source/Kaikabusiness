@@ -73,15 +73,16 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Ensure conversation appears in both users' /messages inbox
-    const offerPreview = `Offer sent: ${deliverableSummary} (₹${parsedBase.toLocaleString("en-IN")})`;
+    // Ensure conversation appears in Influencer's Message Requests when a Brand drops an offer
+    const offerPreview = `Campaign Offer: ${deliverableSummary} (₹${parsedBase.toLocaleString("en-IN")})`;
+    const nextThreadStatus = initialStatus === "FUNDED_HELD" ? "ACCEPTED" : "PENDING";
     await prisma.directThread.upsert({
       where: { brandId_influencerId: { brandId, influencerId } },
       create: {
         brandId,
         influencerId,
         campaignId: resolvedCampaignId,
-        status: "ACCEPTED",
+        status: nextThreadStatus,
         negotiationStatus:
           initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
         introMessage: offerPreview,
@@ -97,12 +98,19 @@ export async function POST(req: NextRequest) {
       },
       update: {
         campaignId: resolvedCampaignId,
-        status: "ACCEPTED",
+        status: nextThreadStatus,
         negotiationStatus:
           initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
+        introMessage: offerPreview,
         lastMessageAt: new Date(),
         lastMessagePreview: offerPreview,
         influencerUnreadCount: { increment: 1 },
+        messages: {
+          create: {
+            senderId: brandId,
+            content: offerPreview,
+          },
+        },
       },
     });
 
@@ -121,7 +129,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { dealId, status, submittedPostUrl, disputeReason } = body;
+    const { dealId, status, submittedPostUrl, disputeReason, baseAmount, deliverableSummary } = body;
 
     if (!dealId || !status) {
       return NextResponse.json(
@@ -136,6 +144,18 @@ export async function PATCH(req: NextRequest) {
     }
 
     const data: Record<string, unknown> = { status };
+
+    if (typeof baseAmount === "number" && baseAmount > 0) {
+      const parsedBase = Math.round(baseAmount);
+      const protectionFee = Math.round(parsedBase * 0.1);
+      data.baseAmount = parsedBase;
+      data.protectionFee = protectionFee;
+      data.totalEscrowAmount = parsedBase + protectionFee;
+    }
+
+    if (typeof deliverableSummary === "string" && deliverableSummary.trim()) {
+      data.deliverableSummary = deliverableSummary.trim();
+    }
 
     if (submittedPostUrl) {
       data.submittedPostUrl = submittedPostUrl;
@@ -223,13 +243,54 @@ export async function PATCH(req: NextRequest) {
       status === "DRAFT_SUBMITTED" ||
       status === "LIVE_SUBMITTED"
     ) {
-      await prisma.directThread.updateMany({
-        where: {
-          brandId: existingDeal.brandId,
-          influencerId: existingDeal.influencerId,
-        },
-        data: { negotiationStatus: "ESCROW_HELD" },
-      });
+      if (status === "LIVE_SUBMITTED" && submittedPostUrl) {
+        const liveMsg = `Live Deliverable Submitted: ${String(submittedPostUrl).trim()}`;
+        await prisma.directThread.upsert({
+          where: {
+            brandId_influencerId: {
+              brandId: existingDeal.brandId,
+              influencerId: existingDeal.influencerId,
+            },
+          },
+          create: {
+            brandId: existingDeal.brandId,
+            influencerId: existingDeal.influencerId,
+            campaignId: existingDeal.campaignId,
+            status: "ACCEPTED",
+            negotiationStatus: "ESCROW_HELD",
+            introMessage: liveMsg,
+            lastMessageAt: new Date(),
+            lastMessagePreview: liveMsg.slice(0, 100),
+            brandUnreadCount: 1,
+            messages: {
+              create: {
+                senderId: existingDeal.influencerId,
+                content: liveMsg,
+              },
+            },
+          },
+          update: {
+            negotiationStatus: "ESCROW_HELD",
+            lastMessageAt: new Date(),
+            lastMessagePreview: liveMsg.slice(0, 100),
+            brandUnreadCount: { increment: 1 },
+            messages: {
+              create: {
+                senderId: existingDeal.influencerId,
+                content: liveMsg,
+              },
+            },
+          },
+        });
+      } else {
+        await prisma.directThread.updateMany({
+          where: {
+            brandId: existingDeal.brandId,
+            influencerId: existingDeal.influencerId,
+          },
+          data: { negotiationStatus: "ESCROW_HELD" },
+        });
+      }
     }
 
     return NextResponse.json({ deal: updatedDeal });

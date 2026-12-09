@@ -150,7 +150,6 @@ export function TopNavbar({
                 [
                   { id: "discover", label: "Discover" },
                   { id: "campaigns", label: "Active Campaigns" },
-                  { id: "wallet", label: "Wallet" },
                 ] as const
               ).map((item) => {
                 const isActive = activeNav === item.id;
@@ -159,11 +158,7 @@ export function TopNavbar({
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      if (item.id === "wallet") {
-                        onOpenWallet();
-                      } else {
-                        onNavChange?.(item.id);
-                      }
+                      onNavChange?.(item.id);
                     }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${isActive
                       ? "bg-white text-[#0F1E36] shadow-xs"
@@ -184,11 +179,13 @@ export function TopNavbar({
           )}
 
           <div className="flex items-center gap-3">
-            <WalletPill
-              availableBalance={wallet.availableBalance}
-              heldBalance={wallet.heldBalance}
-              onClick={onOpenWallet}
-            />
+            {mode !== "BRAND" && (
+              <WalletPill
+                availableBalance={wallet.availableBalance}
+                heldBalance={wallet.heldBalance}
+                onClick={onOpenWallet}
+              />
+            )}
             {lockMode && mode === "BRAND" && (
               <div className="hidden items-center gap-1.5 rounded-full border border-[#16A34A]/40 bg-[#16A34A]/15 px-3 py-1 text-xs font-semibold text-emerald-300 lg:inline-flex">
                 <Briefcase className="h-3.5 w-3.5" />

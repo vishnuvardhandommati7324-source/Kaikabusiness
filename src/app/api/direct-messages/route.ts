@@ -5,16 +5,21 @@ import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { brandId, influencerId, senderId, content } = body;
+    const { brandId, influencerId, senderId, content, attachmentUrl, attachmentType } = body;
 
-    if (!brandId || !influencerId || !senderId || !content?.trim()) {
+    const trimmed = typeof content === "string" ? content.trim() : "";
+    const cleanAttachmentUrl =
+      typeof attachmentUrl === "string" && attachmentUrl.trim() ? attachmentUrl.trim() : null;
+    const cleanAttachmentType =
+      attachmentType === "image" || attachmentType === "video" ? attachmentType : null;
+
+    if (!brandId || !influencerId || !senderId || (!trimmed && !cleanAttachmentUrl)) {
       return NextResponse.json(
-        { error: "brandId, influencerId, senderId, and content are required." },
+        { error: "brandId, influencerId, senderId, and content or media are required." },
         { status: 400 }
       );
     }
 
-    const trimmed = content.trim();
     const sender = await prisma.user.findUnique({ where: { id: senderId } });
 
     let thread = await prisma.directThread.findUnique({
@@ -44,7 +49,11 @@ export async function POST(req: NextRequest) {
     if (!thread) {
       const preview = blockReason
         ? "Message blocked by Privacy Guard"
-        : trimmed.slice(0, 100);
+        : trimmed
+          ? trimmed.slice(0, 100)
+          : cleanAttachmentType === "video"
+            ? "Sent a video"
+            : "Sent an image";
 
       thread = await prisma.directThread.create({
         data: {
@@ -54,7 +63,7 @@ export async function POST(req: NextRequest) {
           negotiationStatus: "NEGOTIATING",
           introMessage: blockReason
             ? "[Message Request blocked by Privacy Guard]"
-            : trimmed,
+            : trimmed || preview,
           lastMessageAt: new Date(),
           lastMessagePreview: preview,
           influencerUnreadCount: senderId === brandId ? 1 : 0,
@@ -67,6 +76,8 @@ export async function POST(req: NextRequest) {
           threadId: thread.id,
           senderId,
           content: trimmed,
+          attachmentUrl: blockReason ? null : cleanAttachmentUrl,
+          attachmentType: blockReason ? null : cleanAttachmentType,
           isBlocked: Boolean(blockReason),
           blockReason,
         },
@@ -98,7 +109,11 @@ export async function POST(req: NextRequest) {
 
     const preview = blockReason
       ? "Message blocked by Privacy Guard"
-      : trimmed.slice(0, 100);
+      : trimmed
+        ? trimmed.slice(0, 100)
+        : cleanAttachmentType === "video"
+          ? "Sent a video"
+          : "Sent an image";
 
     const [message] = await prisma.$transaction([
       prisma.directMessage.create({
@@ -106,6 +121,8 @@ export async function POST(req: NextRequest) {
           threadId: thread.id,
           senderId,
           content: trimmed,
+          attachmentUrl: blockReason ? null : cleanAttachmentUrl,
+          attachmentType: blockReason ? null : cleanAttachmentType,
           isBlocked: Boolean(blockReason),
           blockReason,
         },

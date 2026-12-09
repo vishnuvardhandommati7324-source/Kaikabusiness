@@ -86,6 +86,7 @@ model User {
   brandThreads      DirectThread[]     @relation("BrandDirectThreads")
   influencerThreads DirectThread[]     @relation("InfluencerDirectThreads")
   directMessages    DirectMessage[]
+  withdrawals       Withdrawal[]
 }
 
 model InfluencerProfile {
@@ -111,6 +112,10 @@ model InfluencerProfile {
   panTdsDetails         String?
   defaultPitchEnabled   Boolean  @default(true)
   defaultPitchMessage   String?
+  autoWithdrawEnabled   Boolean  @default(false)
+  autoWithdrawAmount    Int      @default(0)
+  autoWithdrawDay       Int      @default(1)
+  autoWithdrawMethod    String   @default("UPI")
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 }
@@ -249,14 +254,31 @@ model DirectThread {
 }
 
 model DirectMessage {
-  id          String       @id @default(cuid())
-  threadId    String
-  thread      DirectThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
-  senderId    String
-  sender      User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
-  content     String
-  isBlocked   Boolean      @default(false)
-  blockReason String?
-  createdAt   DateTime     @default(now())
+  id             String       @id @default(cuid())
+  threadId       String
+  thread         DirectThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  content        String
+  attachmentUrl  String?
+  attachmentType String?
+  isBlocked      Boolean      @default(false)
+  blockReason    String?
+  createdAt      DateTime     @default(now())
+}
+
+model Withdrawal {
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount         Int
+  tdsDeducted    Int      @default(0)
+  netAmount      Int
+  method         String
+  destination    String
+  status         String   @default("COMPLETED")
+  transactionRef String
+  isAutoCredit   Boolean  @default(false)
+  createdAt      DateTime @default(now())
 }
 
