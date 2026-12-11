@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { processOverdueDeals } from "@/lib/dealTimeouts";
 
 export async function GET() {
   try {
@@ -8,6 +9,8 @@ export async function GET() {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await processOverdueDeals();
 
     const [threads, deals] = await Promise.all([
       prisma.directThread.findMany({

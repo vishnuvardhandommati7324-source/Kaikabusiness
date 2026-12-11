@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { processOverdueDeals } from "@/lib/dealTimeouts";
 import { prisma } from "@/lib/prisma";
 import {
   MessagesWorkspaceClient,
@@ -23,7 +24,9 @@ async function MessagesLoader({
     redirect("/login");
   }
 
-  const [threads, deals, currentUser, targetCampaign] = await Promise.all([
+  await processOverdueDeals();
+
+  const [threads, deals, currentUser, targetCampaign, brandBalanceRow] = await Promise.all([
     prisma.directThread.findMany({
       where: {
         OR: [{ brandId: session.userId }, { influencerId: session.userId }],
@@ -120,6 +123,12 @@ async function MessagesLoader({
         },
       })
       : Promise.resolve(null),
+    session.role === "BRAND"
+      ? prisma.user.findUnique({
+          where: { id: session.userId },
+          select: { availableBalance: true },
+        })
+      : Promise.resolve(null),
   ]);
 
   const targetThread = threadId
@@ -179,6 +188,7 @@ async function MessagesLoader({
       currentUserRole={session.role}
       initialThreadId={threadId}
       initialDraftMessage={initialDraftMessage}
+      brandWalletBalance={brandBalanceRow?.availableBalance ?? 0}
     />
   );
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { createNotification } from "@/lib/notifications";
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,6 +15,8 @@ export async function POST(req: NextRequest) {
       baseAmount,
       protectionFee: customProtectionFee,
       status: initialStatus,
+      useWallet,
+      skipAutoMessage,
     } = body;
 
     if (!brandId || !influencerId || !deliverableSummary || !baseAmount) {
@@ -52,6 +55,24 @@ export async function POST(req: NextRequest) {
         : Math.round(parsedBase * 0.1);
     const totalEscrowAmount = parsedBase + protectionFee;
 
+    const isFunded = initialStatus === "FUNDED_HELD";
+    if (isFunded && useWallet) {
+      const brandUser = await prisma.user.findUnique({
+        where: { id: brandId },
+        select: { availableBalance: true },
+      });
+      if (!brandUser || brandUser.availableBalance < totalEscrowAmount) {
+        return NextResponse.json(
+          { error: "Insufficient Brand Wallet balance." },
+          { status: 400 }
+        );
+      }
+      await prisma.user.update({
+        where: { id: brandId },
+        data: { availableBalance: { decrement: totalEscrowAmount } },
+      });
+    }
+
     const deal = await prisma.deal.create({
       data: {
         campaignId: resolvedCampaignId,
@@ -61,7 +82,10 @@ export async function POST(req: NextRequest) {
         baseAmount: parsedBase,
         protectionFee,
         totalEscrowAmount,
-        status: initialStatus === "FUNDED_HELD" ? "FUNDED_HELD" : "NEGOTIATION",
+        status: isFunded ? "FUNDED_HELD" : "NEGOTIATION",
+        ...(isFunded
+          ? { deliveryDeadlineAt: new Date(Date.now() + 72 * 60 * 60 * 1000) }
+          : {}),
       },
       include: {
         messages: {
@@ -74,44 +98,61 @@ export async function POST(req: NextRequest) {
     });
 
     // Ensure conversation appears in Influencer's Message Requests when a Brand drops an offer
-    const offerPreview = `Campaign Offer: ${deliverableSummary} (₹${parsedBase.toLocaleString("en-IN")})`;
-    const nextThreadStatus = initialStatus === "FUNDED_HELD" ? "ACCEPTED" : "PENDING";
-    await prisma.directThread.upsert({
-      where: { brandId_influencerId: { brandId, influencerId } },
-      create: {
-        brandId,
-        influencerId,
-        campaignId: resolvedCampaignId,
-        status: nextThreadStatus,
-        negotiationStatus:
-          initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
-        introMessage: offerPreview,
-        lastMessageAt: new Date(),
-        lastMessagePreview: offerPreview,
-        influencerUnreadCount: 1,
-        messages: {
-          create: {
-            senderId: brandId,
-            content: offerPreview,
+    if (!skipAutoMessage) {
+      const offerPreview = isFunded
+        ? `Escrow Funded (₹${totalEscrowAmount.toLocaleString("en-IN")}) for ${deliverableSummary}. ⏱️ 72h Delivery Timer started (72h remaining): Please submit your live post link within this time, otherwise the money will be refunded back to the Brand's Wallet.`
+        : `Campaign Offer: ${deliverableSummary} (₹${parsedBase.toLocaleString("en-IN")})`;
+      const nextThreadStatus = initialStatus === "FUNDED_HELD" ? "ACCEPTED" : "PENDING";
+      await prisma.directThread.upsert({
+        where: { brandId_influencerId: { brandId, influencerId } },
+        create: {
+          brandId,
+          influencerId,
+          campaignId: resolvedCampaignId,
+          status: nextThreadStatus,
+          negotiationStatus:
+            initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
+          introMessage: offerPreview,
+          lastMessageAt: new Date(),
+          lastMessagePreview: offerPreview.slice(0, 100),
+          influencerUnreadCount: 1,
+          messages: {
+            create: {
+              senderId: brandId,
+              content: offerPreview,
+            },
           },
         },
-      },
-      update: {
-        campaignId: resolvedCampaignId,
-        status: nextThreadStatus,
-        negotiationStatus:
-          initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
-        introMessage: offerPreview,
-        lastMessageAt: new Date(),
-        lastMessagePreview: offerPreview,
-        influencerUnreadCount: { increment: 1 },
-        messages: {
-          create: {
-            senderId: brandId,
-            content: offerPreview,
+        update: {
+          campaignId: resolvedCampaignId,
+          status: nextThreadStatus,
+          negotiationStatus:
+            initialStatus === "FUNDED_HELD" ? "ESCROW_HELD" : "OFFER_SENT",
+          introMessage: offerPreview,
+          lastMessageAt: new Date(),
+          lastMessagePreview: offerPreview.slice(0, 100),
+          influencerUnreadCount: { increment: 1 },
+          messages: {
+            create: {
+              senderId: brandId,
+              content: offerPreview,
+            },
           },
         },
-      },
+      });
+    }
+
+    await createNotification({
+      userId: influencerId,
+      type: isFunded ? "DEAL_FUNDED" : "NEW_OFFER",
+      title: isFunded
+        ? "Escrow Funded! 72h Timer Started"
+        : "New Campaign Offer Received",
+      body: isFunded
+        ? `₹${totalEscrowAmount.toLocaleString("en-IN")} is held in escrow for "${deliverableSummary}". Submit your live link within 72h to avoid auto-refund.`
+        : `New offer for "${deliverableSummary}" (₹${parsedBase.toLocaleString("en-IN")}).`,
+      linkUrl: "/creator/dashboard",
+      sendEmail: true,
     });
 
     return NextResponse.json({ deal }, { status: 201 });
@@ -129,7 +170,16 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { dealId, status, submittedPostUrl, disputeReason, baseAmount, deliverableSummary } = body;
+    const {
+      dealId,
+      status,
+      submittedPostUrl,
+      disputeReason,
+      baseAmount,
+      deliverableSummary,
+      useWallet,
+      skipAutoMessage,
+    } = body;
 
     if (!dealId || !status) {
       return NextResponse.json(
@@ -161,8 +211,71 @@ export async function PATCH(req: NextRequest) {
       data.submittedPostUrl = submittedPostUrl;
     }
 
+    if (status === "FUNDED_HELD") {
+      data.deliveryDeadlineAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+      if (useWallet) {
+        const finalEscrow =
+          typeof data.totalEscrowAmount === "number"
+            ? data.totalEscrowAmount
+            : existingDeal.totalEscrowAmount;
+        const brandUser = await prisma.user.findUnique({
+          where: { id: existingDeal.brandId },
+          select: { availableBalance: true },
+        });
+        if (!brandUser || brandUser.availableBalance < finalEscrow) {
+          return NextResponse.json(
+            { error: "Insufficient Brand Wallet balance." },
+            { status: 400 }
+          );
+        }
+        await prisma.user.update({
+          where: { id: existingDeal.brandId },
+          data: { availableBalance: { decrement: finalEscrow } },
+        });
+      }
+    }
+
     if (status === "LIVE_SUBMITTED") {
       data.autoReleaseAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    }
+
+    if (status === "REFUNDED" && existingDeal.status !== "REFUNDED") {
+      const [refundedDeal] = await prisma.$transaction([
+        prisma.deal.update({
+          where: { id: dealId },
+          data: { status: "REFUNDED" },
+        }),
+        prisma.user.update({
+          where: { id: existingDeal.brandId },
+          data: { availableBalance: { increment: existingDeal.totalEscrowAmount } },
+        }),
+        prisma.directThread.updateMany({
+          where: {
+            brandId: existingDeal.brandId,
+            influencerId: existingDeal.influencerId,
+          },
+          data: { negotiationStatus: "COMPLETED" },
+        }),
+      ]);
+      await Promise.all([
+        createNotification({
+          userId: existingDeal.brandId,
+          type: "DEAL_REFUNDED",
+          title: "Deal Refunded to Your Wallet",
+          body: `₹${existingDeal.totalEscrowAmount.toLocaleString("en-IN")} for "${existingDeal.deliverableSummary}" has been credited to your Brand Wallet.`,
+          linkUrl: "/discover",
+          sendEmail: true,
+        }),
+        createNotification({
+          userId: existingDeal.influencerId,
+          type: "DEAL_REFUNDED",
+          title: "Deal Refunded",
+          body: `Deal "${existingDeal.deliverableSummary}" was refunded to the Brand's Wallet.`,
+          linkUrl: "/creator/dashboard",
+          sendEmail: true,
+        }),
+      ]);
+      return NextResponse.json({ deal: refundedDeal });
     }
 
     if (status === "RELEASED") {
@@ -202,6 +315,15 @@ export async function PATCH(req: NextRequest) {
         }),
       ]);
 
+      await createNotification({
+        userId: existingDeal.influencerId,
+        type: "DEAL_RELEASED",
+        title: "Payout Released to Your Wallet!",
+        body: `₹${existingDeal.baseAmount.toLocaleString("en-IN")} for "${existingDeal.deliverableSummary}" has been credited to your Kaika Wallet.`,
+        linkUrl: "/creator/dashboard",
+        sendEmail: true,
+      });
+
       return NextResponse.json({ deal: updatedDeal });
     }
 
@@ -230,6 +352,16 @@ export async function PATCH(req: NextRequest) {
           },
         }),
       ]);
+
+      await createNotification({
+        userId: existingDeal.influencerId,
+        type: "DEAL_DISPUTED",
+        title: "Deliverable Flagged for Review",
+        body: `The Brand flagged "${existingDeal.deliverableSummary}" for Admin verification. Escrow remains safely held during review.`,
+        linkUrl: "/creator/dashboard",
+        sendEmail: true,
+      });
+
       return NextResponse.json({ deal: updatedDeal });
     }
 
@@ -282,6 +414,49 @@ export async function PATCH(req: NextRequest) {
             },
           },
         });
+      } else if (
+        status === "FUNDED_HELD" &&
+        existingDeal.status !== "FUNDED_HELD" &&
+        !skipAutoMessage
+      ) {
+        const fundedMsg = `Escrow Funded (₹${updatedDeal.totalEscrowAmount.toLocaleString("en-IN")}) for ${updatedDeal.deliverableSummary}. ⏱️ 72h Delivery Timer started (72h remaining): Please submit your live post link within this time, otherwise the money will be refunded back to the Brand's Wallet.`;
+        await prisma.directThread.upsert({
+          where: {
+            brandId_influencerId: {
+              brandId: existingDeal.brandId,
+              influencerId: existingDeal.influencerId,
+            },
+          },
+          create: {
+            brandId: existingDeal.brandId,
+            influencerId: existingDeal.influencerId,
+            campaignId: existingDeal.campaignId,
+            status: "ACCEPTED",
+            negotiationStatus: "ESCROW_HELD",
+            introMessage: fundedMsg,
+            lastMessageAt: new Date(),
+            lastMessagePreview: fundedMsg.slice(0, 100),
+            influencerUnreadCount: 1,
+            messages: {
+              create: {
+                senderId: existingDeal.brandId,
+                content: fundedMsg,
+              },
+            },
+          },
+          update: {
+            negotiationStatus: "ESCROW_HELD",
+            lastMessageAt: new Date(),
+            lastMessagePreview: fundedMsg.slice(0, 100),
+            influencerUnreadCount: { increment: 1 },
+            messages: {
+              create: {
+                senderId: existingDeal.brandId,
+                content: fundedMsg,
+              },
+            },
+          },
+        });
       } else {
         await prisma.directThread.updateMany({
           where: {
@@ -289,6 +464,25 @@ export async function PATCH(req: NextRequest) {
             influencerId: existingDeal.influencerId,
           },
           data: { negotiationStatus: "ESCROW_HELD" },
+        });
+      }
+      if (status === "LIVE_SUBMITTED") {
+        await createNotification({
+          userId: existingDeal.brandId,
+          type: "LIVE_SUBMITTED",
+          title: "Live Post Link Submitted!",
+          body: `Creator submitted the live link for "${updatedDeal.deliverableSummary}". Please verify within 72h.`,
+          linkUrl: "/discover",
+          sendEmail: true,
+        });
+      } else if (status === "FUNDED_HELD" && existingDeal.status !== "FUNDED_HELD") {
+        await createNotification({
+          userId: existingDeal.influencerId,
+          type: "DEAL_FUNDED",
+          title: "Escrow Funded! 72h Timer Started",
+          body: `₹${updatedDeal.totalEscrowAmount.toLocaleString("en-IN")} is now held in escrow for "${updatedDeal.deliverableSummary}". Submit your live link within 72h to avoid auto-refund.`,
+          linkUrl: "/creator/dashboard",
+          sendEmail: true,
         });
       }
     }

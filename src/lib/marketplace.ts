@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/prisma";
+import { processOverdueDeals } from "@/lib/dealTimeouts";
 import type { MarketplaceData } from "@/components/KaikaDashboard";
 
 export async function loadMarketplaceData(): Promise<MarketplaceData> {
+  await processOverdueDeals();
   const [users, campaigns, deals, directThreads] = await Promise.all([
     prisma.user.findMany({
       include: { influencerProfile: true },

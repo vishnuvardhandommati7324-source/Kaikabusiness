@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { detectOffPlatformContactWithHistory } from "@/lib/privacyGuard";
+import { createNotification } from "@/lib/notifications";
 
 export async function POST(req: NextRequest) {
   try {
@@ -86,6 +87,17 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      const recipientId = senderId === brandId ? influencerId : brandId;
+      if (!blockReason) {
+        await createNotification({
+          userId: recipientId,
+          type: "MESSAGE_REQUEST",
+          title: `New Message Request from ${sender?.name || "a user"}`,
+          body: preview,
+          linkUrl: `/messages?threadId=${thread.id}`,
+        });
+      }
+
       return NextResponse.json(
         { thread, message: firstMessage, requestCreated: true },
         { status: 201 }
@@ -141,6 +153,17 @@ export async function POST(req: NextRequest) {
         },
       }),
     ]);
+
+    const recipientId = senderId === brandId ? influencerId : brandId;
+    if (!blockReason) {
+      await createNotification({
+        userId: recipientId,
+        type: "NEW_MESSAGE",
+        title: `New message from ${sender?.name || "Kaika User"}`,
+        body: preview,
+        linkUrl: `/messages?threadId=${thread.id}`,
+      });
+    }
 
     return NextResponse.json({ thread, message }, { status: 201 });
   } catch (error) {

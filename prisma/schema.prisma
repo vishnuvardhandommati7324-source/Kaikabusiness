@@ -87,6 +87,7 @@ model User {
   influencerThreads DirectThread[]     @relation("InfluencerDirectThreads")
   directMessages    DirectMessage[]
   withdrawals       Withdrawal[]
+  notifications     Notification[]
 }
 
 model InfluencerProfile {
@@ -169,6 +170,7 @@ model Deal {
   totalEscrowAmount  Int
   status                   DealStatus @default(NEGOTIATION)
   submittedPostUrl         String?
+  deliveryDeadlineAt       DateTime?
   autoReleaseAt            DateTime?
   hasInfluencerSeenRelease Boolean    @default(false)
   releasedAt               DateTime?
@@ -280,5 +282,19 @@ model Withdrawal {
   transactionRef String
   isAutoCredit   Boolean  @default(false)
   createdAt      DateTime @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String
+  linkUrl   String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead, createdAt])
 }
 

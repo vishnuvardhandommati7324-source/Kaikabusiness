@@ -8,6 +8,7 @@ import {
   ArrowRight,
   CheckCircle2,
   ChevronDown,
+  Clock,
   CreditCard,
   ExternalLink,
   ImagePlus,
@@ -20,7 +21,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { formatINR } from "@/lib/format";
+import { formatINR, formatTimeRemaining } from "@/lib/format";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
   playMessageReceivedSound,
@@ -93,6 +94,7 @@ export interface DmThreadItem {
     totalEscrowAmount: number;
     status: string;
     submittedPostUrl: string | null;
+    deliveryDeadlineAt?: string | null;
     campaign: { id: string; title: string; deliverableType: string };
   } | null;
 }
@@ -103,6 +105,7 @@ interface MessagesWorkspaceProps {
   currentUserRole: string;
   initialThreadId?: string;
   initialDraftMessage?: string;
+  brandWalletBalance?: number;
 }
 
 function getNegotiationPill(status: DmThreadItem["negotiationStatus"]) {
@@ -124,6 +127,7 @@ export function MessagesWorkspaceClient({
   currentUserRole,
   initialThreadId,
   initialDraftMessage = "",
+  brandWalletBalance = 0,
 }: MessagesWorkspaceProps) {
   const router = useRouter();
   const [threads, setThreads] = useState<DmThreadItem[]>(initialThreads);
@@ -403,6 +407,7 @@ export function MessagesWorkspaceClient({
     setErrorMsg(null);
     try {
       let ok = false;
+      let errMessage = "Escrow lock failed after payment. Please contact support.";
       if (
         selectedThread.latestDeal &&
         selectedThread.latestDeal.status === "NEGOTIATION"
@@ -415,9 +420,15 @@ export function MessagesWorkspaceClient({
             status: "FUNDED_HELD",
             baseAmount: result.totalBase,
             deliverableSummary: result.summaryLabel,
+            useWallet: Boolean(result.usedWallet),
+            skipAutoMessage: true,
           }),
         });
         ok = res.ok;
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (data.error) errMessage = data.error;
+        }
       } else {
         const res = await fetch("/api/deals", {
           method: "POST",
@@ -431,18 +442,24 @@ export function MessagesWorkspaceClient({
             baseAmount: result.totalBase,
             protectionFee: result.protectionFee,
             status: "FUNDED_HELD",
+            useWallet: Boolean(result.usedWallet),
+            skipAutoMessage: true,
           }),
         });
         ok = res.ok;
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (data.error) errMessage = data.error;
+        }
       }
 
       if (!ok) {
-        setErrorMsg("Escrow lock failed after payment. Please contact support.");
+        setErrorMsg(errMessage);
         return;
       }
 
       await sendMessageText(
-        `Paid ${formatINR(result.totalEscrow)} via ${result.paymentMethod} (Ref: ${result.transactionRef}) for ${result.summaryLabel}. Funds are now held safely by Kaika Business Admin in Escrow.`
+        `Paid ${formatINR(result.totalEscrow)} via ${result.paymentMethod} (Ref: ${result.transactionRef}) for ${result.summaryLabel}. Funds are held safely by Kaika Business Admin in Escrow. ⏱️ 72h Delivery Timer started (72h remaining): Please submit your live post link within this time, otherwise the money will be refunded back to the Brand's Wallet.`
       );
       setShowPayModal(false);
       await refreshThreads();
@@ -1107,6 +1124,24 @@ export function MessagesWorkspaceClient({
                     })}
                   </div>
 
+                  {selectedThread.latestDeal.status === "FUNDED_HELD" &&
+                    selectedThread.latestDeal.deliveryDeadlineAt && (
+                      <div className="rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 p-3 text-[#D97706]">
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Clock className="h-3.5 w-3.5" />
+                            Remaining Time
+                          </span>
+                          <span>
+                            {formatTimeRemaining(selectedThread.latestDeal.deliveryDeadlineAt)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed">
+                          Submit your live link within this time or the money will be refunded back to the Brand&apos;s Wallet.
+                        </p>
+                      </div>
+                    )}
+
                   {currentUserRole === "INFLUENCER" &&
                     selectedThread.latestDeal.status === "FUNDED_HELD" && (
                       <div className="space-y-2 border-t border-slate-100 pt-3">
@@ -1327,6 +1362,7 @@ export function MessagesWorkspaceClient({
             selectedThread.influencer.influencerProfile?.reelRate ??
             12000
           }
+          walletBalance={brandWalletBalance}
           onPaymentSuccess={handleGatewayPaymentSuccess}
         />
       )}

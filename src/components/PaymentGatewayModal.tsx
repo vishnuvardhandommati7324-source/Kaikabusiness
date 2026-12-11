@@ -9,6 +9,7 @@ import {
   QrCode,
   ShieldCheck,
   Smartphone,
+  Wallet,
   X,
 } from "lucide-react";
 import { formatINR } from "@/lib/format";
@@ -20,6 +21,7 @@ export interface PaymentGatewayResult {
   summaryLabel: string;
   paymentMethod: string;
   transactionRef: string;
+  usedWallet?: boolean;
 }
 
 interface PaymentGatewayModalProps {
@@ -28,6 +30,7 @@ interface PaymentGatewayModalProps {
   creatorName: string;
   initialPromoType: string;
   initialRate: number;
+  walletBalance?: number;
   onPaymentSuccess: (result: PaymentGatewayResult) => Promise<void>;
 }
 
@@ -48,13 +51,14 @@ export function PaymentGatewayModal({
   creatorName,
   initialPromoType,
   initialRate,
+  walletBalance = 0,
   onPaymentSuccess,
 }: PaymentGatewayModalProps) {
   const [promoType, setPromoType] = useState(initialPromoType);
   const [promoCount, setPromoCount] = useState(1);
   const [perPromoRate, setPerPromoRate] = useState(initialRate);
 
-  const [tab, setTab] = useState<"UPI" | "CARD" | "NETBANKING">("UPI");
+  const [tab, setTab] = useState<"UPI" | "CARD" | "NETBANKING" | "WALLET">("UPI");
   const [upiMode, setUpiMode] = useState<"ID" | "QR">("ID");
   const [upiApp, setUpiApp] = useState("GPay");
   const [upiId, setUpiId] = useState("");
@@ -108,6 +112,13 @@ export function PaymentGatewayModal({
       }
     }
 
+    if (tab === "WALLET" && walletBalance < totalEscrow) {
+      setError(
+        `Insufficient Kaika Wallet balance (${formatINR(walletBalance)} available, ${formatINR(totalEscrow)} required).`
+      );
+      return;
+    }
+
     setStage("PROCESSING");
     try {
       const orderRes = await fetch("/api/payments/create-order", {
@@ -133,13 +144,15 @@ export function PaymentGatewayModal({
       setStage("SUCCESS");
 
       const methodLabel =
-        tab === "UPI"
-          ? upiMode === "QR"
-            ? "UPI QR"
-            : `${upiApp} (${upiId.trim()})`
-          : tab === "CARD"
-            ? `Card •••• ${cardNumber.replace(/\s/g, "").slice(-4)}`
-            : `NetBanking (${selectedBank})`;
+        tab === "WALLET"
+          ? "Kaika Brand Wallet"
+          : tab === "UPI"
+            ? upiMode === "QR"
+              ? "UPI QR"
+              : `${upiApp} (${upiId.trim()})`
+            : tab === "CARD"
+              ? `Card •••• ${cardNumber.replace(/\s/g, "").slice(-4)}`
+              : `NetBanking (${selectedBank})`;
 
       await new Promise((r) => setTimeout(r, 900));
       await onPaymentSuccess({
@@ -149,6 +162,7 @@ export function PaymentGatewayModal({
         summaryLabel: `${safeCount}x ${promoType.trim() || "Promotion"}`,
         paymentMethod: methodLabel,
         transactionRef: generatedTxn,
+        usedWallet: tab === "WALLET",
       });
     } catch {
       setError("Payment gateway network error. Please try again.");
@@ -334,13 +348,16 @@ export function PaymentGatewayModal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid gap-2 ${walletBalance > 0 ? "grid-cols-4" : "grid-cols-3"}`}>
                   {(
                     [
-                      { id: "UPI", label: "UPI / QR", icon: Smartphone },
-                      { id: "CARD", label: "Card", icon: CreditCard },
-                      { id: "NETBANKING", label: "NetBanking", icon: Building2 },
-                    ] as const
+                      ...(walletBalance > 0
+                        ? [{ id: "WALLET" as const, label: "Wallet", icon: Wallet }]
+                        : []),
+                      { id: "UPI" as const, label: "UPI / QR", icon: Smartphone },
+                      { id: "CARD" as const, label: "Card", icon: CreditCard },
+                      { id: "NETBANKING" as const, label: "NetBanking", icon: Building2 },
+                    ]
                   ).map((item) => {
                     const Icon = item.icon;
                     const active = tab === item.id;
@@ -364,6 +381,42 @@ export function PaymentGatewayModal({
                     );
                   })}
                 </div>
+
+                {tab === "WALLET" && (
+                  <div className="space-y-3 rounded-2xl border border-slate-200 bg-[#F6F7F9] p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#0F1E36]">
+                        Kaika Brand Wallet Balance
+                      </span>
+                      <span className="text-sm font-bold text-[#16A34A]">
+                        {formatINR(walletBalance)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Escrow Payable</span>
+                      <span className="font-semibold text-[#0F1E36]">
+                        {formatINR(totalEscrow)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-2 font-semibold">
+                      <span className="text-slate-600">Remaining Balance</span>
+                      <span
+                        className={
+                          walletBalance >= totalEscrow
+                            ? "text-[#0F1E36]"
+                            : "text-[#DC2626]"
+                        }
+                      >
+                        {walletBalance >= totalEscrow
+                          ? formatINR(walletBalance - totalEscrow)
+                          : "Insufficient balance"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Includes auto-refunds from 72h delayed creator deliveries.
+                    </p>
+                  </div>
+                )}
 
                 {tab === "UPI" && (
                   <div className="space-y-3">

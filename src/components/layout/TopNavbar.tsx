@@ -15,6 +15,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import type { AppMode, WalletSummary } from "@/types/kaika";
+import { NotificationBell } from "@/components/layout/NotificationBell";
 import { WalletPill } from "@/components/ui/WalletPill";
 import { ModalDrawer } from "@/components/ui/ModalDrawer";
 import {
@@ -150,6 +151,7 @@ export function TopNavbar({
                 [
                   { id: "discover", label: "Discover" },
                   { id: "campaigns", label: "Active Campaigns" },
+                  { id: "wallet", label: "Wallet" },
                 ] as const
               ).map((item) => {
                 const isActive = activeNav === item.id;
@@ -179,13 +181,12 @@ export function TopNavbar({
           )}
 
           <div className="flex items-center gap-3">
-            {mode !== "BRAND" && (
-              <WalletPill
-                availableBalance={wallet.availableBalance}
-                heldBalance={wallet.heldBalance}
-                onClick={onOpenWallet}
-              />
-            )}
+            <NotificationBell />
+            <WalletPill
+              availableBalance={wallet.availableBalance}
+              heldBalance={wallet.heldBalance}
+              onClick={onOpenWallet}
+            />
             {lockMode && mode === "BRAND" && (
               <div className="hidden items-center gap-1.5 rounded-full border border-[#16A34A]/40 bg-[#16A34A]/15 px-3 py-1 text-xs font-semibold text-emerald-300 lg:inline-flex">
                 <Briefcase className="h-3.5 w-3.5" />

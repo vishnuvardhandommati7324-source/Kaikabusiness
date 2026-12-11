@@ -101,6 +101,7 @@ export interface MarketplaceDeal {
   totalEscrowAmount: number;
   status: string;
   submittedPostUrl: string | null;
+  deliveryDeadlineAt?: string | null;
   autoReleaseAt: string | null;
   campaign: {
     id: string;
@@ -1734,6 +1735,18 @@ export function KaikaDashboard({
                       </div>
                     </div>
 
+                    {deal.deliveryDeadlineAt && deal.status === "FUNDED_HELD" && (
+                      <div className="mt-3 flex items-center justify-between rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 px-3 py-2 text-xs text-[#D97706]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Clock className="h-3.5 w-3.5" />
+                          72h Delivery Deadline (Auto-Refund if delayed)
+                        </span>
+                        <span className="font-bold">
+                          {formatTimeRemaining(deal.deliveryDeadlineAt)}
+                        </span>
+                      </div>
+                    )}
+
                     {deal.autoReleaseAt && deal.status === "LIVE_SUBMITTED" && (
                       <div className="mt-3 flex items-center justify-between rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 px-3 py-2 text-xs text-[#D97706]">
                         <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -2410,6 +2423,7 @@ export function KaikaDashboard({
           creatorName={payDealTarget.influencer.name}
           initialPromoType={payDealTarget.deliverableSummary}
           initialRate={payDealTarget.baseAmount}
+          walletBalance={wallet.availableBalance}
           onPaymentSuccess={async (result: PaymentGatewayResult) => {
             const res = await fetch("/api/deals", {
               method: "PATCH",
@@ -2419,6 +2433,7 @@ export function KaikaDashboard({
                 status: "FUNDED_HELD",
                 baseAmount: result.totalBase,
                 deliverableSummary: result.summaryLabel,
+                useWallet: Boolean(result.usedWallet),
               }),
             });
             if (res.ok) {
